@@ -1,26 +1,52 @@
 ---
 title: Testing
-description: Current verification workflow for bigRAG changes.
+description: How changes to bigRAG are checked, with bin/ci and against a running instance.
 ---
 
-bigRAG no longer carries package-level unit, integration, end-to-end, or coverage suites. Do not add those runners back to feature work unless the project deliberately reintroduces them.
-
-Use the root check before reporting a source change complete:
+`bin/ci` is the gate. CI runs exactly it, so a green `bin/ci` on your machine is a green build. Run `bin/setup` once first.
 
 ```bash
-pnpm check
+bin/setup
+bin/ci
 ```
 
-Use the smallest verification set that matches the changed surface:
+It runs every step, prints each one's result and lists the failures at the end:
 
-| Surface | Verification |
-|---------|--------------|
-| Backend API | `cd api && uv run ruff check . && uv run ruff format --check .` |
-| Python SDK | `uv run --project api ruff check sdks/python/src && uv run --project api ruff format --check sdks/python/src` |
-| TypeScript SDK | `pnpm --filter @bigrag/client typecheck && pnpm --filter @bigrag/client build` |
-| Admin UI | `pnpm --filter @bigrag/app typecheck && pnpm --filter @bigrag/app build` |
-| Docs site | `pnpm --filter @bigrag/docs typecheck && pnpm --filter @bigrag/docs build` |
-| TS, JS, JSON, CSS | `pnpm exec biome check .` |
-| Generated diffs | `git diff --check` |
+| Step | Command |
+| --- | --- |
+| Shell | `shellcheck bin/ci bin/dev bin/setup` |
+| Go format | `gofmt -l server` must print nothing |
+| Go modules | `go mod tidy -diff` |
+| Go vet | `go vet ./server/...` |
+| Go tests | `go test ./server/...` |
+| Go vulnerabilities | `govulncheck ./server/...`, skipped when vuln.go.dev is unreachable |
+| Web types current | `go run ./server types` must match `web/lib/api/types.ts` |
+| Admin UI | `pnpm install --frozen-lockfile`, `lint`, `knip`, `typecheck` and `build` in `web/` |
+| Docs | `pnpm install --frozen-lockfile`, `lint`, `typecheck` and `build` in `website/` |
+| TypeScript SDK | install, `biome check`, typecheck and build of `@bigrag/client` |
+| Python SDK | `ruff check` and `ruff format --check` on `sdks/python/src`, skipped without `uv` |
 
-Use runtime smoke checks when behavior changes require a live API, worker, browser, queue, vector store, or deploy template.
+## While you work
+
+Run the part you changed instead of the whole gate:
+
+| Changed | Run |
+| --- | --- |
+| `server/` | `gofmt -l server`, `go build ./server/... && go vet ./server/...`, `go test ./server/<package>/...` |
+| `server/model/` | `go run ./server types > web/lib/api/types.ts` |
+| `web/` | `pnpm --dir web lint`, `pnpm --dir web typecheck` |
+| `website/` | `pnpm --dir website lint`, `pnpm --dir website typecheck`, `pnpm --dir website build` |
+| `sdks/typescript/` | `pnpm exec biome check .`, `pnpm --filter @bigrag/client typecheck` |
+| `sdks/python/` | `uv run --project sdks/python --with ruff ruff check sdks/python/src` |
+
+Format before you commit: `gofmt -w server`, `pnpm exec biome check --write .`, `pnpm --dir web lint:fix` and `pnpm --dir website lint:fix`. The pre-commit hooks run the same formatters after `pre-commit install`.
+
+## Go tests
+
+Tests use the standard `testing` package. They are white-box tests of pure functions, next to the code they test: chunking, conversion, the filter language and scoring, vectors SQL, embedding providers, chat streaming, webhook signing, URL safety, idempotency and storage keys. They need no database or network.
+
+There are no end-to-end suites and no coverage targets.
+
+## Against a running instance
+
+Behaviour that crosses Postgres, docling-serve or a provider is checked by hand against `bin/dev`: upload a few files, watch them reach `ready`, run searches in each mode, and try the change in the admin UI at [localhost:3000](http://localhost:3000). For embeddings without a provider key, run a local OpenAI-compatible server, such as Text Embeddings Inference with `BAAI/bge-small-en-v1.5`, and use it as an `openai_compatible` preset with an allowed private base URL.

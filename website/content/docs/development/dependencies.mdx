@@ -1,20 +1,34 @@
 ---
-title: Dependency Updates
-description: Dependency update policy for JavaScript and Python packages.
+title: Dependency updates
+description: How bigRAG's Go modules and npm packages are updated.
 ---
 
-## JavaScript packages
+## Go modules
 
-The pnpm workspace delays dependency resolution until a release is at least 7 days old:
+`go.mod` and `go.sum` are at the repository root. Update a module with `go get <module>@<version>`, then run `go mod tidy`. `bin/ci` fails when `go mod tidy -diff` would change anything, and runs `govulncheck` over the server.
+
+## npm packages
+
+Three pnpm projects, each with its own lockfile:
+
+| Project | Lockfile |
+| --- | --- |
+| `web/` | `web/pnpm-lock.yaml` |
+| `website/` | `website/pnpm-lock.yaml` |
+| the TypeScript SDK | `pnpm-lock.yaml` at the root (the workspace lists only `sdks/typescript`) |
+
+Each `pnpm-workspace.yaml` waits until a release is at least 7 days old:
 
 ```yaml
 minimumReleaseAge: 10080
 ```
 
-pnpm measures this value in minutes. The rule applies when installing or updating direct and transitive npm dependencies in the workspace. If a needed package is younger than 7 days, add `name@version` to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`.
+pnpm counts it in minutes. If you need a package published in the last week, wait, or add it to `minimumReleaseAgeExclude` in that project's `pnpm-workspace.yaml`. Update a project with `pnpm --dir <project> update --latest`.
 
-Upgrade workspace packages with `pnpm update --latest -r`.
+## Python SDK
 
-## Python packages
+The Python SDK in `sdks/python/` locks with uv. Update it with `uv lock --upgrade` in that folder.
 
-The API (`api/`) and Python SDK (`sdks/python/`) pin ranges in `pyproject.toml` and lock with uv. Upgrade each project with `uv lock --upgrade` and `uv sync`.
+## Images
+
+`docker-compose.yml`, `bin/dev` and the Railway template pin `pgvector/pgvector` and `docling-serve-cpu` versions, and the `Dockerfile` pins its base images by digest. Change them together.
