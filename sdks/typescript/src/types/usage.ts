@@ -9,6 +9,12 @@ export interface CollectionUsage {
   avg_latency_ms: number;
 }
 
+export interface UsageDay {
+  date: string;
+  queries: number;
+  avg_latency_ms: number;
+}
+
 export interface UsageResponse {
   window_days: number;
   queries_total: number;
@@ -19,6 +25,6 @@ export interface UsageResponse {
   embedding_tokens_total: number;
   embedding_cost_usd_estimate: number;
   avg_latency_ms: number;
-  timeline: { date: string; queries: number; avg_latency_ms: number }[];
+  timeline: UsageDay[];
   by_collection: CollectionUsage[];
 }

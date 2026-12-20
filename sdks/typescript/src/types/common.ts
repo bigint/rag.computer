@@ -1,6 +1,8 @@
+export type HealthLevel = "ok" | "degraded" | "down";
+
 export interface StatusResponse {
   status: string;
-  message?: string;
+  message: string;
 }
 
 export interface HealthResponse {
@@ -9,12 +11,16 @@ export interface HealthResponse {
 }
 
 export interface ReadinessResponse {
-  status: string;
+  status: "ok" | "degraded";
   version: string;
   postgres: boolean;
+  postgres_error?: string;
   vector_store: boolean;
-  redis: boolean;
-  embedding?: boolean;
+  vector_store_version?: string;
+  vector_store_error?: string;
+  docling: boolean;
+  docling_error?: string;
+  embedding: boolean | null;
   embedding_source?: string;
   embedding_error?: string;
 }
@@ -25,16 +31,33 @@ export interface QueueStatsResponse {
   failed: number;
   pending: number;
   processing: number;
-  retrying?: number;
-  dead_lettered?: number;
-  leased_processing?: number;
-  stale_processing?: number;
+  retrying: number;
+  leased_processing: number;
+  stale_processing: number;
+}
+
+export interface QueueHealth {
+  status: HealthLevel;
+  reasons: string[];
 }
 
 export interface WorkerStatsResponse {
   online: boolean;
+  status: string;
+  workers: number;
   heartbeat_at: string | null;
   heartbeat_age_seconds: number | null;
+}
+
+export interface OutboxStats {
+  pending: number;
+  failed: number;
+}
+
+export interface ConnectorJobStats {
+  pending: number;
+  running: number;
+  failed: number;
 }
 
 export interface DocumentStats {
@@ -49,11 +72,15 @@ export interface DocumentStats {
 }
 
 export interface PlatformStatsResponse {
+  status: HealthLevel;
   collections: number;
   documents: DocumentStats;
   webhooks: number;
   queue: QueueStatsResponse;
-  workers?: WorkerStatsResponse;
+  queue_health: QueueHealth;
+  workers: WorkerStatsResponse;
+  webhook_outbox: OutboxStats;
+  connector_jobs: ConnectorJobStats;
 }
 
 export interface OverviewStatusResponse {
@@ -71,4 +98,11 @@ export interface CollectionsStatusResponse {
   total_chunks: number;
   total_tokens: number;
   total_size_bytes: number;
+}
+
+export interface PageOptions {
+  limit?: number;
+  offset?: number;
+  cursor?: string;
+  include_total?: boolean;
 }

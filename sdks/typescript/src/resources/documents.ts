@@ -3,6 +3,7 @@ import { normalizeFileInput } from "../files.js";
 import type {
   BatchDeleteDocumentsResponse,
   BatchGetDocumentsResponse,
+  BatchReprocessDocumentsResponse,
   BatchStatusResponse,
   Document,
   DocumentChunkListResponse,
@@ -10,11 +11,24 @@ import type {
   DocumentListOptions,
   DocumentListResponse,
   FileInput,
+  GlobalDocument,
+  GlobalDocumentListOptions,
+  GlobalDocumentListResponse,
   StatusResponse,
   UploadSession,
   UploadSessionCreateRequest,
   UploadSessionFileResponse,
 } from "../types/index.js";
+import { pageParams, paginate } from "./params.js";
+
+function documentListParams(options: DocumentListOptions): Record<string, string> {
+  const params = pageParams(options);
+  if (options.q) params.q = options.q;
+  if (options.status) params.status = options.status;
+  if (options.sort) params.sort = options.sort;
+  if (options.order) params.order = options.order;
+  return params;
+}
 
 export class DocumentsResource {
   constructor(private readonly _client: RequestClient) {}
@@ -103,41 +117,41 @@ export class DocumentsResource {
     );
   }
 
-  list(collection: string, options?: DocumentListOptions): Promise<DocumentListResponse> {
-    const params: Record<string, string> = {};
-    if (options?.q) params.q = options.q;
-    if (options?.status) params.status = options.status;
-    if (options?.sort) params.sort = options.sort;
-    if (options?.order) params.order = options.order;
-    if (options?.limit !== undefined) params.limit = String(options.limit);
-    if (options?.offset !== undefined) params.offset = String(options.offset);
-    if (options?.include_total !== undefined) {
-      params.include_total = options.include_total ? "true" : "false";
-    }
+  list(collection: string, options: DocumentListOptions = {}): Promise<DocumentListResponse> {
     return this._client._request(
       "GET",
       `/v1/collections/${encodeURIComponent(collection)}/documents`,
-      { params },
+      { params: documentListParams(options) },
     );
   }
 
-  async *listAll(
+  listAll(
     collection: string,
-    options?: Omit<DocumentListOptions, "offset">,
+    options: Omit<DocumentListOptions, "offset" | "cursor"> = {},
   ): AsyncGenerator<Document> {
-    const pageSize = options?.limit ?? 100;
-    let offset = 0;
-    while (true) {
-      const page = await this.list(collection, {
-        ...options,
-        limit: pageSize,
-        offset,
-      });
-      for (const doc of page.documents) yield doc;
-      if (page.documents.length < pageSize) return;
-      offset += page.documents.length;
-      if (page.total !== null && offset >= page.total) return;
-    }
+    const pageSize = options.limit ?? 100;
+    return paginate(
+      pageSize,
+      (position) => this.list(collection, { ...options, ...position, limit: pageSize }),
+      (page) => page.documents,
+    );
+  }
+
+  listGlobal(options: GlobalDocumentListOptions = {}): Promise<GlobalDocumentListResponse> {
+    const params = documentListParams(options);
+    if (options.collection) params.collection = options.collection;
+    return this._client._request("GET", "/v1/documents", { params });
+  }
+
+  listGlobalAll(
+    options: Omit<GlobalDocumentListOptions, "offset" | "cursor"> = {},
+  ): AsyncGenerator<GlobalDocument> {
+    const pageSize = options.limit ?? 100;
+    return paginate(
+      pageSize,
+      (position) => this.listGlobal({ ...options, ...position, limit: pageSize }),
+      (page) => page.documents,
+    );
   }
 
   get(collection: string, documentId: string): Promise<Document> {
@@ -151,6 +165,20 @@ export class DocumentsResource {
     return this._client._request(
       "DELETE",
       `/v1/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(documentId)}`,
+    );
+  }
+
+  reprocess(collection: string, documentId: string): Promise<Document> {
+    return this._client._request(
+      "POST",
+      `/v1/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(documentId)}/reprocess`,
+    );
+  }
+
+  cancel(collection: string, documentId: string): Promise<Document> {
+    return this._client._request(
+      "POST",
+      `/v1/collections/${encodeURIComponent(collection)}/documents/${encodeURIComponent(documentId)}/cancel`,
     );
   }
 
@@ -204,6 +232,17 @@ export class DocumentsResource {
     return this._client._request(
       "POST",
       `/v1/collections/${encodeURIComponent(collection)}/documents/batch/delete`,
+      { json: { document_ids: documentIds } },
+    );
+  }
+
+  batchReprocess(
+    collection: string,
+    documentIds: string[],
+  ): Promise<BatchReprocessDocumentsResponse> {
+    return this._client._request(
+      "POST",
+      `/v1/collections/${encodeURIComponent(collection)}/documents/batch/reprocess`,
       { json: { document_ids: documentIds } },
     );
   }

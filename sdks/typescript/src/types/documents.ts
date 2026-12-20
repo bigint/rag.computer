@@ -1,3 +1,7 @@
+import type { PageOptions } from "./common.js";
+
+export type DocumentStatusValue = "pending" | "processing" | "ready" | "failed";
+
 export interface DocumentProgress {
   document_id: string;
   collection_name: string;
@@ -16,34 +20,54 @@ export interface Document {
   file_size: number;
   chunk_count: number;
   multimodal_element_count: number;
-  status: string;
+  status: DocumentStatusValue;
   error_message: string | null;
   metadata: Record<string, unknown>;
   content_hash: string | null;
   deduped: boolean;
-  progress: DocumentProgress | null;
+  progress: DocumentProgress;
   created_at: string;
   updated_at: string;
+}
+
+export interface GlobalDocument extends Document {
+  collection_name: string;
 }
 
 export interface DocumentListResponse {
   documents: Document[];
   total: number | null;
+  next_cursor?: string | null;
 }
 
-export interface DocumentListOptions {
+export interface GlobalDocumentListResponse {
+  documents: GlobalDocument[];
+  total: number | null;
+  next_cursor: string | null;
+}
+
+export type DocumentSort =
+  | "created_at"
+  | "updated_at"
+  | "filename"
+  | "file_size"
+  | "chunk_count"
+  | "status";
+
+export interface DocumentListOptions extends PageOptions {
   order?: "asc" | "desc";
   q?: string;
-  sort?: "created_at" | "updated_at" | "filename" | "file_size" | "chunk_count" | "status";
-  status?: string;
-  limit?: number;
-  offset?: number;
-  include_total?: boolean;
+  sort?: DocumentSort;
+  status?: DocumentStatusValue;
+}
+
+export interface GlobalDocumentListOptions extends DocumentListOptions {
+  collection?: string;
 }
 
 export interface DocumentChunk {
   id: string;
-  document_id: string;
+  document_id: string | null;
   chunk_index: number;
   text: string;
   metadata: Record<string, unknown>;
@@ -55,7 +79,18 @@ export interface DocumentChunkListResponse {
 }
 
 export interface MultimodalElementRef {
-  document_id: string | null;
+  id: string;
+  kind: string;
+  page_no: number | null;
+  text: string;
+  summary: string | null;
+  asset_url: string | null;
+}
+
+export interface DocumentElement {
+  id: string;
+  document_id: string;
+  collection_id: string;
   element_index: number;
   kind: string;
   text: string;
@@ -63,18 +98,12 @@ export interface MultimodalElementRef {
   caption: string | null;
   asset_path: string | null;
   page_no: number | null;
-  bbox: Record<string, unknown> | unknown[] | null;
-  metadata: Record<string, unknown>;
-}
-
-export interface DocumentElement extends MultimodalElementRef {
-  id: string;
-  document_id: string;
-  collection_id: string;
+  bbox: unknown;
   char_start: number | null;
   char_end: number | null;
   surrounding_context: string | null;
-  enrichment_status: "not_requested" | "pending" | "ready" | "failed" | string;
+  metadata: Record<string, unknown>;
+  enrichment_status: "not_requested" | "pending" | "ready" | "failed" | (string & {});
   enrichment_error: string | null;
   created_at: string;
   updated_at: string;
@@ -87,11 +116,11 @@ export interface DocumentElementListResponse {
 
 export interface DocumentStatus {
   id: string;
-  status: string;
+  status: DocumentStatusValue;
   error_message: string | null;
   chunk_count: number;
   multimodal_element_count: number;
-  progress: DocumentProgress | null;
+  progress: DocumentProgress;
 }
 
 export interface BatchStatusResponse {
@@ -104,10 +133,21 @@ export interface BatchGetDocumentsResponse {
   total: number;
 }
 
+export interface DocumentBatchError {
+  document_id: string;
+  error: string;
+}
+
 export interface BatchDeleteDocumentsResponse {
   status: string;
   deleted: number;
-  errors: Array<{ document_id: string; error: string }>;
+  errors: DocumentBatchError[];
+}
+
+export interface BatchReprocessDocumentsResponse {
+  status: string;
+  queued: number;
+  errors: DocumentBatchError[];
 }
 
 export interface UploadSessionCreateRequest {
@@ -125,7 +165,7 @@ export interface UploadSessionItem {
   file_size: number;
   content_hash: string | null;
   status: string;
-  document_status: string | null;
+  document_status: DocumentStatusValue | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;

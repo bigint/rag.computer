@@ -24,7 +24,8 @@ export interface AccessLogEntry {
 
 export interface AccessLogListResponse {
   entries: AccessLogEntry[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface AccessLogBucket {

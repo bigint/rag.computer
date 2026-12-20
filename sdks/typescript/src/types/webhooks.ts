@@ -5,7 +5,10 @@ export type WebhookEvent =
   | "collection.truncated"
   | "connector.sync.started"
   | "connector.sync.completed"
-  | "connector.sync.failed";
+  | "connector.sync.failed"
+  | "webhook.test";
+
+export type WebhookDeliveryStatus = "pending" | "delivered" | "failed";
 
 export interface Webhook {
   id: string;
@@ -37,7 +40,8 @@ export interface UpdateWebhookBody {
 
 export interface WebhookListResponse {
   webhooks: Webhook[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface WebhookDelivery {
@@ -45,7 +49,7 @@ export interface WebhookDelivery {
   webhook_id: string;
   event: string;
   payload: Record<string, unknown>;
-  status: string;
+  status: WebhookDeliveryStatus;
   attempts: number;
   last_status_code: number | null;
   last_error: string | null;
@@ -55,11 +59,12 @@ export interface WebhookDelivery {
 
 export interface WebhookDeliveryListResponse {
   deliveries: WebhookDelivery[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface WebhookTestResponse {
-  status: string;
+  status: WebhookDeliveryStatus;
   status_code: number | null;
   error: string | null;
 }

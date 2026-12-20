@@ -1,18 +1,19 @@
 import type { RequestClient } from "../../core.js";
 import type {
   CreateUserBody,
+  PageOptions,
   StatusResponse,
   UpdateUserBody,
   User,
   UserListResponse,
 } from "../../types/index.js";
-import { pagination } from "./_shared.js";
+import { pageParams } from "../params.js";
 
 export class AdminUsersResource {
   constructor(private readonly _client: RequestClient) {}
 
-  list(options: { limit?: number; offset?: number } = {}): Promise<UserListResponse> {
-    return this._client._request("GET", "/v1/admin/users", { params: pagination(options) });
+  list(options: PageOptions = {}): Promise<UserListResponse> {
+    return this._client._request("GET", "/v1/admin/users", { params: pageParams(options) });
   }
 
   create(body: CreateUserBody): Promise<User> {

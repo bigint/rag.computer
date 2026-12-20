@@ -1,14 +1,18 @@
+import type { SearchMode } from "./collections.js";
+
 export interface EvalCase {
   query: string;
   relevant_ids: string[];
-  top_k?: number | null;
+  top_k?: number;
+  filters?: Record<string, unknown>;
 }
 
 export interface EvalBody {
   collection: string;
   cases: EvalCase[];
-  top_k?: number;
-  search_mode?: "semantic" | "keyword" | "hybrid";
+  top_k: number;
+  search_mode?: SearchMode;
+  filters?: Record<string, unknown>;
 }
 
 export interface EvalPerCase {

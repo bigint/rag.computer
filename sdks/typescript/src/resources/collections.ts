@@ -9,31 +9,26 @@ import type {
   StatusResponse,
   UpdateCollectionBody,
 } from "../types/index.js";
+import { pageParams, paginate } from "./params.js";
 
 export class CollectionsResource {
   constructor(private readonly _client: RequestClient) {}
 
-  list(options?: CollectionListOptions): Promise<CollectionListResponse> {
-    const params: Record<string, string> = {};
-    if (options?.name) params.name = options.name;
-    if (options?.limit !== undefined) params.limit = String(options.limit);
-    if (options?.offset !== undefined) params.offset = String(options.offset);
-    if (options?.include_total !== undefined) {
-      params.include_total = options.include_total ? "true" : "false";
-    }
+  list(options: CollectionListOptions = {}): Promise<CollectionListResponse> {
+    const params = pageParams(options);
+    if (options.name) params.name = options.name;
     return this._client._request("GET", "/v1/collections", { params });
   }
 
-  async *listAll(options?: Omit<CollectionListOptions, "offset">): AsyncGenerator<Collection> {
-    const pageSize = options?.limit ?? 100;
-    let offset = 0;
-    while (true) {
-      const page = await this.list({ ...options, limit: pageSize, offset });
-      for (const c of page.collections) yield c;
-      if (page.collections.length < pageSize) return;
-      offset += page.collections.length;
-      if (page.total !== null && offset >= page.total) return;
-    }
+  listAll(
+    options: Omit<CollectionListOptions, "offset" | "cursor"> = {},
+  ): AsyncGenerator<Collection> {
+    const pageSize = options.limit ?? 100;
+    return paginate(
+      pageSize,
+      (position) => this.list({ ...options, ...position, limit: pageSize }),
+      (page) => page.collections,
+    );
   }
 
   get(name: string): Promise<Collection> {

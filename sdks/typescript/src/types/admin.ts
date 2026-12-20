@@ -1,4 +1,6 @@
-import type { User } from "./auth.js";
+import type { Role, User } from "./auth.js";
+import type { VectorIndex } from "./collections.js";
+import type { EmbeddingProvider } from "./embeddings.js";
 
 export type InstanceSettingKind =
   | "bool"
@@ -13,7 +15,6 @@ export type InstanceSettingKind =
 export type InstanceSettingGroup =
   | "security"
   | "ingestion"
-  | "vector_store"
   | "queue"
   | "search"
   | "chat"
@@ -60,14 +61,15 @@ export interface TestInstanceSettingsBody {
 }
 
 export interface InstanceSettingsTestResponse {
-  status: "ok";
+  status: string;
   checked: string[];
   message: string;
 }
 
 export interface VectorStorageHealth {
-  status: "ok" | "error";
+  status: string;
   error: string | null;
+  version: string | null;
 }
 
 export interface VectorStorageCollection {
@@ -75,6 +77,9 @@ export interface VectorStorageCollection {
   documents: number;
   chunks: number;
   bytes: number;
+  vector_rows: number;
+  vector_bytes: number;
+  vector_index: VectorIndex;
 }
 
 export interface VectorStorageTotals {
@@ -82,6 +87,8 @@ export interface VectorStorageTotals {
   documents: number;
   chunks: number;
   bytes: number;
+  vector_rows: number;
+  vector_bytes: number;
 }
 
 export interface VectorStorageOverviewResponse {
@@ -93,20 +100,21 @@ export interface VectorStorageOverviewResponse {
 
 export interface UserListResponse {
   users: User[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface CreateUserBody {
   email: string;
   password: string;
   display_name?: string;
-  role?: string;
+  role?: Role;
 }
 
 export interface UpdateUserBody {
   email?: string;
   display_name?: string;
-  role?: string;
+  role?: Role;
   password?: string;
 }
 
@@ -117,6 +125,7 @@ export interface ApiKey {
   active: boolean;
   scopes: string[];
   collection: string | null;
+  tenant: string | null;
   last_used_at: string | null;
   expires_at: string | null;
   created_at: string;
@@ -125,9 +134,10 @@ export interface ApiKey {
 
 export interface CreateApiKeyBody {
   name: string;
-  expires_at?: string | null;
-  scopes?: string[] | null;
-  collection?: string | null;
+  expires_at?: string;
+  scopes?: string[];
+  collection?: string;
+  tenant?: string;
 }
 
 export interface CreateApiKeyResponse extends ApiKey {
@@ -137,14 +147,16 @@ export interface CreateApiKeyResponse extends ApiKey {
 export interface UpdateApiKeyBody {
   name?: string;
   active?: boolean;
-  expires_at?: string | null;
-  scopes?: string[] | null;
-  collection?: string | null;
+  expires_at?: string;
+  scopes?: string[];
+  collection?: string;
+  tenant?: string;
 }
 
 export interface ApiKeyListResponse {
   keys: ApiKey[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface AuditLogEntry {
@@ -163,13 +175,14 @@ export interface AuditLogEntry {
 
 export interface AuditLogListResponse {
   entries: AuditLogEntry[];
-  total: number;
+  total: number | null;
+  next_cursor: string | null;
 }
 
 export interface EmbeddingPreset {
   id: string;
   name: string;
-  provider: string;
+  provider: EmbeddingProvider;
   model: string;
   base_url: string | null;
   dimension: number;
@@ -180,7 +193,7 @@ export interface EmbeddingPreset {
 
 export interface CreateEmbeddingPresetBody {
   name: string;
-  provider: string;
+  provider: EmbeddingProvider;
   model: string;
   api_key: string;
   base_url?: string | null;
@@ -189,7 +202,7 @@ export interface CreateEmbeddingPresetBody {
 
 export interface UpdateEmbeddingPresetBody {
   name?: string;
-  provider?: string;
+  provider?: EmbeddingProvider;
   model?: string;
   api_key?: string;
   base_url?: string | null;
@@ -215,13 +228,20 @@ export interface McpServer {
 export interface CreateMcpServerBody {
   title: string;
   server_name: string;
-  collection?: string | null;
+  collection?: string;
 }
 
 export interface UpdateMcpServerBody {
   title?: string;
   server_name?: string;
-  collection?: string | null;
+  collection?: string;
+}
+
+export interface TestEmbeddingCredentialsBody {
+  provider: EmbeddingProvider;
+  model: string;
+  api_key: string;
+  base_url?: string | null;
 }
 
 export interface CreateMcpServerResponse extends McpServer {

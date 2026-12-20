@@ -12,6 +12,7 @@ import {
   VectorsResource,
   WebhooksResource,
 } from "./resources/index.js";
+import { windowParams } from "./resources/params.js";
 import type {
   AccessLogOverviewResponse,
   CollectionsStatusResponse,
@@ -66,9 +67,7 @@ export class BigRAG extends BigRAGCore {
   }
 
   getUsage(options: { windowDays?: number } = {}): Promise<UsageResponse> {
-    const params: Record<string, string> = {};
-    if (options.windowDays !== undefined) params.window_days = String(options.windowDays);
-    return this._request("GET", "/v1/usage", { params });
+    return this._request("GET", "/v1/usage", { params: windowParams(options.windowDays) });
   }
 
   getOverviewStatus(): Promise<OverviewStatusResponse> {
@@ -80,14 +79,12 @@ export class BigRAG extends BigRAGCore {
   }
 
   getUsageStatus(options: { windowDays?: number } = {}): Promise<UsageResponse> {
-    const params: Record<string, string> = {};
-    if (options.windowDays !== undefined) params.window_days = String(options.windowDays);
-    return this._request("GET", "/v1/status/usage", { params });
+    return this._request("GET", "/v1/status/usage", { params: windowParams(options.windowDays) });
   }
 
   getAccessStatus(options: { windowDays?: number } = {}): Promise<AccessLogOverviewResponse> {
-    const params: Record<string, string> = {};
-    if (options.windowDays !== undefined) params.window_days = String(options.windowDays);
-    return this._request("GET", "/v1/admin/status/access", { params });
+    return this._request("GET", "/v1/admin/status/access", {
+      params: windowParams(options.windowDays),
+    });
   }
 }

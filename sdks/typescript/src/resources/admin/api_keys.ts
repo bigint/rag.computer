@@ -4,16 +4,17 @@ import type {
   ApiKeyListResponse,
   CreateApiKeyBody,
   CreateApiKeyResponse,
+  PageOptions,
   StatusResponse,
   UpdateApiKeyBody,
 } from "../../types/index.js";
-import { pagination } from "./_shared.js";
+import { pageParams } from "../params.js";
 
 export class AdminApiKeysResource {
   constructor(private readonly _client: RequestClient) {}
 
-  list(options: { limit?: number; offset?: number } = {}): Promise<ApiKeyListResponse> {
-    return this._client._request("GET", "/v1/admin/api-keys", { params: pagination(options) });
+  list(options: PageOptions = {}): Promise<ApiKeyListResponse> {
+    return this._client._request("GET", "/v1/admin/api-keys", { params: pageParams(options) });
   }
 
   create(body: CreateApiKeyBody): Promise<CreateApiKeyResponse> {

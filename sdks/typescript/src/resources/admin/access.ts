@@ -1,12 +1,16 @@
 import type { RequestClient } from "../../core.js";
-import type { AccessLogListResponse, AccessLogOverviewResponse } from "../../types/index.js";
-import { pagination } from "./_shared.js";
+import type {
+  AccessLogListResponse,
+  AccessLogOverviewResponse,
+  PageOptions,
+} from "../../types/index.js";
+import { pageParams, windowParams } from "../params.js";
 
 export class AdminAccessResource {
   constructor(private readonly _client: RequestClient) {}
 
   logs(
-    options: {
+    options: PageOptions & {
       action?: string;
       actorId?: string;
       collection?: string;
@@ -14,11 +18,9 @@ export class AdminAccessResource {
       path?: string;
       statusFamily?: string;
       success?: boolean;
-      limit?: number;
-      offset?: number;
     } = {},
   ): Promise<AccessLogListResponse> {
-    const params = pagination(options);
+    const params = pageParams(options);
     if (options.action !== undefined) params.action = options.action;
     if (options.actorId !== undefined) params.actor_id = options.actorId;
     if (options.collection !== undefined) params.collection = options.collection;
@@ -30,8 +32,8 @@ export class AdminAccessResource {
   }
 
   overview(options: { windowDays?: number } = {}): Promise<AccessLogOverviewResponse> {
-    const params: Record<string, string> = {};
-    if (options.windowDays !== undefined) params.window_days = String(options.windowDays);
-    return this._client._request("GET", "/v1/admin/access/overview", { params });
+    return this._client._request("GET", "/v1/admin/access/overview", {
+      params: windowParams(options.windowDays),
+    });
   }
 }

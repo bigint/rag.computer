@@ -132,17 +132,11 @@ export class BigRAGCore implements RequestClient {
         throw new APIConnectionError(lastError.message);
       }
 
-      if (response.status >= 500 && attempt < this.maxRetries && safeToRetry) {
-        lastError = new Error(await response.text().catch(() => "Server error"));
-        continue;
-      }
-
-      if (response.status === 429 && attempt < this.maxRetries && safeToRetry) {
-        lastError = new Error("Rate limited");
-        const retryAfterHeader = response.headers.get("Retry-After");
-        const parsed = retryAfterHeader ? Number(retryAfterHeader) : Number.NaN;
-        retryAfterOverride = Number.isFinite(parsed) ? Math.max(0, parsed) * 1000 : undefined;
-        await response.text().catch(() => undefined);
+      const retryable = response.status >= 500 || response.status === 429;
+      if (retryable && attempt < this.maxRetries && safeToRetry) {
+        lastError = new Error((await response.text().catch(() => "")) || `HTTP ${response.status}`);
+        const retryAfter = retryAfterOf(response.headers.get("Retry-After"));
+        retryAfterOverride = retryAfter === undefined ? undefined : retryAfter * 1000;
         continue;
       }
 
@@ -157,20 +151,33 @@ export class BigRAGCore implements RequestClient {
   }
 
   async _throwForStatus(response: Response): Promise<never> {
-    let errBody: {
-      detail?: string;
-      error?: { message?: string; code?: string };
-      message?: string;
-    };
+    let errBody: unknown;
     try {
       errBody = await response.json();
     } catch {
-      errBody = {};
+      errBody = undefined;
     }
+    const body = (errBody && typeof errBody === "object" ? errBody : {}) as {
+      error?: unknown;
+      code?: unknown;
+      detail?: unknown;
+      message?: unknown;
+      errors?: unknown;
+    };
+    const nested =
+      body.error && typeof body.error === "object"
+        ? (body.error as { message?: unknown; code?: unknown })
+        : undefined;
     const message =
-      errBody.detail ?? errBody.error?.message ?? errBody.message ?? response.statusText;
-    const code = errBody.error?.code;
-    throw errorForStatus(response.status, message, code);
+      textOf(body.error) ??
+      textOf(nested?.message) ??
+      textOf(body.detail) ??
+      textOf(body.message) ??
+      (response.statusText || `Request failed with status ${response.status}`);
+    const code = textOf(body.code) ?? textOf(nested?.code);
+    const errors = fieldErrorsOf(body.errors);
+    const retryAfter = retryAfterOf(response.headers.get("Retry-After"));
+    throw errorForStatus(response.status, message, { code, errors, retryAfter });
   }
 
   _resolveIdempotencyKey(method: string, explicit: string | null | undefined): string | null {
@@ -241,6 +248,26 @@ export class BigRAGCore implements RequestClient {
     if (!text) return { status: "ok" } as T;
     return JSON.parse(text) as T;
   }
+}
+
+function textOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function fieldErrorsOf(value: unknown): Record<string, string[]> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [field, messages] of Object.entries(value)) {
+    if (Array.isArray(messages)) out[field] = messages.map(String);
+    else if (typeof messages === "string") out[field] = [messages];
+  }
+  return out;
+}
+
+function retryAfterOf(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
 function sleep(ms: number): Promise<void> {

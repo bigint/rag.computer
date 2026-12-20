@@ -1,5 +1,7 @@
+export type EmbeddingProvider = "openai" | "openai_compatible" | "cohere" | "voyage";
+
 export interface EmbeddingModelInfo {
-  provider: string;
+  provider: EmbeddingProvider;
   model: string;
   dimension: number;
   description: string;

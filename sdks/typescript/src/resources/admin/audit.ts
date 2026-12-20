@@ -1,20 +1,18 @@
 import type { RequestClient } from "../../core.js";
-import type { AuditLogListResponse } from "../../types/index.js";
-import { pagination } from "./_shared.js";
+import type { AuditLogListResponse, PageOptions } from "../../types/index.js";
+import { pageParams } from "../params.js";
 
 export class AdminAuditResource {
   constructor(private readonly _client: RequestClient) {}
 
   list(
-    options: {
+    options: PageOptions & {
       action?: string;
       actorId?: string;
       resourceType?: string;
-      limit?: number;
-      offset?: number;
     } = {},
   ): Promise<AuditLogListResponse> {
-    const params = pagination(options);
+    const params = pageParams(options);
     if (options.action !== undefined) params.action = options.action;
     if (options.actorId !== undefined) params.actor_id = options.actorId;
     if (options.resourceType !== undefined) params.resource_type = options.resourceType;

@@ -14,3 +14,16 @@ export interface DeleteResponse {
   status: string;
   deleted: number;
 }
+
+export interface VectorRecord {
+  id: string;
+  document_id: string | null;
+  chunk_index: number;
+  text: string;
+  metadata: Record<string, unknown>;
+  embedding: number[];
+}
+
+export interface VectorFetchResponse {
+  vectors: VectorRecord[];
+}

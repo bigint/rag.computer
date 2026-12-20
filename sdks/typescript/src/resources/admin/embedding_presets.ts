@@ -3,17 +3,19 @@ import type {
   CreateEmbeddingPresetBody,
   EmbeddingPreset,
   EmbeddingPresetListResponse,
+  PageOptions,
   StatusResponse,
+  TestEmbeddingCredentialsBody,
   UpdateEmbeddingPresetBody,
 } from "../../types/index.js";
-import { pagination } from "./_shared.js";
+import { pageParams } from "../params.js";
 
 export class AdminEmbeddingPresetsResource {
   constructor(private readonly _client: RequestClient) {}
 
-  list(options: { limit?: number; offset?: number } = {}): Promise<EmbeddingPresetListResponse> {
+  list(options: PageOptions = {}): Promise<EmbeddingPresetListResponse> {
     return this._client._request("GET", "/v1/admin/embedding-presets", {
-      params: pagination(options),
+      params: pageParams(options),
     });
   }
 
@@ -29,12 +31,7 @@ export class AdminEmbeddingPresetsResource {
     );
   }
 
-  test(body: {
-    provider: string;
-    model: string;
-    api_key?: string | null;
-    base_url?: string | null;
-  }): Promise<StatusResponse> {
+  test(body: TestEmbeddingCredentialsBody): Promise<StatusResponse> {
     return this._client._request("POST", "/v1/admin/embedding-presets/test", { json: body });
   }
 
