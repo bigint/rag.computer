@@ -1,89 +1,95 @@
 ---
 title: Migrate from Pinecone
-description: Move an existing Pinecone index to bigRAG with one importer script — API mapping, chunking considerations, and a reusable migration pattern.
+description: Copy a Pinecone index into a bigRAG collection, map the API calls, and switch over.
 ---
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-bigRAG's data model is a superset of Pinecone's — every Pinecone concept has a direct equivalent, plus a few extras (persistent chunk text, ingestion pipeline, webhooks). Migrating is primarily a data copy and an API-layer search-and-replace.
+A Pinecone index becomes a bigRAG collection, and its vectors become raw vectors in that collection. You can copy the vectors as they are, or upload the source documents again and let bigRAG chunk and embed them.
 
-## Concept mapping
+## What maps to what
 
 | Pinecone | bigRAG |
 | --- | --- |
 | Index | Collection |
-| Namespace | Metadata field `namespace` (set `tenant_field` when every upload/query must include it) |
-| Vector (id, values, metadata) | Chunk (`id`, `embedding`, `metadata`) |
+| Namespace | A metadata field such as `namespace`, or the collection's `tenant_field` |
+| Vector (`id`, `values`, `metadata`) | Raw vector (`id`, `embedding`, `text`, `metadata`) |
 | `upsert` | `POST /v1/collections/{name}/vectors/upsert` |
-| `query(vector, topK, filter)` | `POST /v1/collections/{name}/query` |
-| `delete(ids)` | `POST /v1/collections/{name}/vectors/delete` |
+| `fetch` | `POST /v1/collections/{name}/vectors/fetch` |
+| `delete(ids)` or `delete(filter)` | `POST /v1/collections/{name}/vectors/delete` |
+| `query` | `POST /v1/collections/{name}/query` |
 | `describe_index_stats` | `GET /v1/collections/{name}/stats` |
 
-<Callout type="info">
-bigRAG stores chunk **text** alongside the vector — so results carry the source passage natively. Pinecone only keeps metadata; if your pipeline previously embedded text elsewhere, you can drop that storage.
+<Callout type="warn">
+bigRAG queries take text, not a vector. It embeds the query with the collection's embedding model. So the collection must use the same model and dimension that made your Pinecone vectors, or search results will be meaningless.
 </Callout>
 
-## One-shot importer script
+bigRAG keeps each chunk's text next to its vector, so results carry the passage itself. If you stored text in Pinecone metadata, move it to `text`.
+
+## Copy the vectors
+
+This script reads every vector from a Pinecone index and upserts it into a new collection, 100 at a time.
 
 ```python
-# examples/migrate_from_pinecone.py
 import asyncio
 
 from pinecone import Pinecone
+
 from bigrag import BigRAG
 
-async def main():
-    pc = Pinecone(api_key="pcsk_...")
-    source = pc.Index("prod-docs")
 
-    async with BigRAG(api_key="bigrag_sk_...") as client:
+async def main() -> None:
+    source = Pinecone(api_key="pcsk_...").Index("prod-docs")
+
+    async with BigRAG(api_key="bigrag_sk_...", base_url="https://rag.example.com") as client:
         await client.collections.create({
             "name": "prod_docs",
             "embedding_provider": "openai",
             "embedding_model": "text-embedding-3-small",
+            "embedding_api_key": "sk-...",
             "dimension": 1536,
         })
 
-        batch = 100
-        cursor = None
+        token = None
         while True:
-            page = source.list_paginated(limit=batch, pagination_token=cursor)
+            page = source.list_paginated(limit=100, pagination_token=token)
             ids = [v.id for v in page.vectors]
             if not ids:
                 break
             fetched = source.fetch(ids=ids)
-            vectors = [
+            await client.vectors.upsert("prod_docs", [
                 {
                     "id": v.id,
                     "embedding": v.values,
-                    "text": v.metadata.get("text", ""),
-                    "metadata": {k: v for k, v in v.metadata.items() if k != "text"},
+                    "text": (v.metadata or {}).get("text", ""),
+                    "metadata": {k: val for k, val in (v.metadata or {}).items() if k != "text"},
                 }
                 for v in fetched.vectors.values()
-            ]
-            await client.vectors.upsert("prod_docs", vectors)
-            cursor = page.pagination.next if page.pagination else None
-            if not cursor:
+            ])
+            token = page.pagination.next if page.pagination else None
+            if not token:
                 break
+
 
 asyncio.run(main())
 ```
 
-## Two migration strategies
+One upsert takes up to 1000 vectors by default (`max_vector_upsert_count`). An existing `id` is replaced, so you can run the script again safely. Raw vectors need the `vector:write` scope.
 
-**Lift and shift** — the script above copies vectors as-is. Fastest, keeps existing retrieval quality identical. Good when you're just moving off Pinecone's hosting cost.
+## Or upload the documents again
 
-**Re-ingest from source** — upload the original documents through `POST /v1/collections/{name}/documents`. Slower (you pay the embedding bill again) but unlocks features Pinecone doesn't have: citation provenance (`page_no`, `char_start`), the persistent embedding cache, and Docling-parsed tables and images. Recommended if you're in the middle of a chunking rethink anyway.
+If you still have the source files, upload them to the collection instead. It costs another round of embedding, but you get bigRAG's conversion and chunking, page numbers and character offsets on every chunk, and documents you can reprocess later. It's a good time to do it if you're changing the chunking anyway. See [Documents](/docs/concepts/documents).
 
-## API differences to watch
+## Differences to know
 
-- **Filters stay as JSON objects.** Pass a dict like `{"department": "sales"}` and bigRAG translates it into Turbopuffer filters.
-- **Namespaces → metadata filters.** Pinecone's `namespace="docs"` becomes `metadata.namespace = "docs"`. Set `tenant_field: "namespace"` on the collection when that field should become required on uploads, raw vector upserts, queries, and chat requests.
-- **Hybrid search is built-in.** `search_mode: "hybrid"` runs keyword BM25 + vector search in parallel and fuses with reciprocal rank fusion. No separate "sparse" vectors to maintain.
+- **Filters** are JSON objects on chunk metadata, such as `{"department": "sales"}`, with `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte` and `$in`. See [Filters](/docs/concepts/search#filters).
+- **Namespaces** become a metadata field. If every request must stay inside one namespace, set `tenant_field: "namespace"` on the collection: uploads, upserts, queries and chat must then include it, and a key with a tenant is held to it. See [Tenants](/docs/concepts/tenants).
+- **Hybrid search** needs no sparse vectors. `search_mode: "hybrid"` runs vector search and Postgres full-text search on the chunk text and fuses them with reciprocal rank fusion. It only helps if your vectors carry `text`.
+- **Scores** depend on the search mode. Semantic scores are cosine similarity; hybrid scores are fused ranks. Recheck any `min_score` thresholds.
 
-## Cut-over
+## Switch over
 
-1. Run the importer with `BATCH=100` overnight.
-2. Update your application's search code to hit bigRAG. Filters, top_k, and metadata pass through.
-3. Dual-read for 24h (query both, log discrepancies) to verify parity.
-4. Flip reads fully to bigRAG, stop writes to Pinecone, and once dust settles, delete the Pinecone index.
+1. Copy the vectors, and keep writing new ones to both Pinecone and bigRAG.
+2. Point your search code at bigRAG's query endpoint, with the same filters and `top_k`.
+3. For a day or so, query both and compare results.
+4. Move all reads to bigRAG, stop writing to Pinecone, then delete the index.

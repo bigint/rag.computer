@@ -1,4 +1,4 @@
 {
   "title": "Migration guides",
-  "pages": ["from-pinecone"]
+  "pages": ["from-python", "from-pinecone"]
 }

@@ -1,0 +1,109 @@
+---
+title: Migrating from the Python version
+description: Move from the Python bigRAG (FastAPI, Turbopuffer, Redis) to the Go server on Postgres and pgvector.
+---
+
+bigRAG used to be a Python service: FastAPI for the API, Turbopuffer for vectors and keyword search, Redis and Dramatiq for queues and caches, and a separate admin UI container. It is now one Go binary on Postgres with pgvector, with docling-serve beside it. The `/v1` paths and JSON field names stay the same, so most clients need only small changes.
+
+## No automatic data migration
+
+There is no tool that moves data from a Python deployment. The schema is new, and chunks and vectors lived in Turbopuffer, which the Go server doesn't read. To move:
+
+1. Deploy the Go server next to the old one, with a new Postgres database. See [Installation](/docs/getting-started/installation).
+2. Create the first admin with the setup code, and add your embedding presets under **Models**.
+3. Recreate collections with the same names and settings, and webhooks, connectors and users.
+4. Mint new API keys. Old keys don't work: they were hashed with the old master key.
+5. Upload your documents again, or let your S3 connectors sync them. Raw vectors you upserted must be upserted again.
+6. Point clients at the new server, then retire the old one, its Redis and its Turbopuffer namespaces.
+
+## Environment variables
+
+The Go server reads its environment only. `bigrag.toml` and the CLI flags of `python -m bigrag.main` are gone.
+
+| Python | Go |
+| --- | --- |
+| `BIGRAG_URL` | `BIGRAG_URL`, now required: the public address, used for the Host and Origin checks |
+| `BIGRAG_MASTER_KEY` (Fernet) | `BIGRAG_SECRETS_KEY`: base64 of 32 bytes, AES-256-GCM. A Fernet key doesn't carry over. |
+| `BIGRAG_MASTER_KEY_PREVIOUS` | Removed. |
+| none | `BIGRAG_SECRET_KEY`: new, derives the first-run setup code |
+| `BIGRAG_DATABASE_URL` | `BIGRAG_DATABASE_URL`, now Postgres 18 with pgvector |
+| `BIGRAG_DB_POOL_MIN`, `BIGRAG_DB_POOL_MAX`, `BIGRAG_MIGRATION_TIMEOUT_SECONDS` | Removed. |
+| `BIGRAG_REDIS_URL`, `BIGRAG_CACHE_REDIS_URL` | Removed. Postgres holds the queues. |
+| `BIGRAG_TURBOPUFFER_API_KEY`, `_BASE_URL`, `_REGION`, `_NAMESPACE_PREFIX` | Removed. Chunks live in Postgres. |
+| `BIGRAG_HOST`, `BIGRAG_PORT` | `PORT`. bigRAG listens on all addresses. |
+| `BIGRAG_WORKERS` (Uvicorn processes) | `BIGRAG_WORKERS` now means documents ingested at once per process. |
+| `BIGRAG_WORKER_PROCESSES`, `BIGRAG_WORKER_THREADS` | `BIGRAG_WORKERS`, and `bigrag worker` processes. See [Scaling](/docs/deployment/scaling). |
+| `BIGRAG_ENV`, `BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD` | Removed. |
+| `BIGRAG_LOG_LEVEL`, `BIGRAG_LOG_FORMAT` | `BIGRAG_LOG`. The format is text in a terminal and JSON otherwise. |
+| `BIGRAG_CONVERSION_DEVICE` | Removed. Conversion runs in docling-serve: set `BIGRAG_DOCLING_URL`, and pick its CPU or GPU image. |
+| `BIGRAG_UPLOAD_DIR` | `BIGRAG_UPLOAD_DIR`, or the new `BIGRAG_STORAGE_S3_*` variables to stage uploads in S3 |
+| `BIGRAG_EMBEDDING_API_KEY`, `BIGRAG_CHAT_API_KEY` | Same. |
+| `BIGRAG_CORS_ORIGINS`, `BIGRAG_TRUSTED_PROXIES`, `BIGRAG_SESSION_COOKIE_*` | The runtime settings `cors_origins`, `trusted_proxies` and `session_cookie_*`, under **Settings**. |
+| `VITE_BIGRAG_URL` (admin UI) | Removed. The admin UI is served by the same binary. |
+
+Every variable is listed under [Configuration](/docs/getting-started/configuration).
+
+## Runtime settings
+
+| Python | Go |
+| --- | --- |
+| `turbopuffer_api_key`, `turbopuffer_base_url`, `turbopuffer_region`, `turbopuffer_namespace_prefix` | Removed, with the whole `vector_store` group and the onboarding step. |
+| `conversion_pdf_ocr_enabled` | `conversion_ocr_enabled` |
+| `query_result_cache_ttl`, `collection_cache_ttl` | Removed. There is no query result cache. |
+| none | `chat_api_key`: the instance chat key, which `BIGRAG_CHAT_API_KEY` seeds |
+
+The rest keep their keys, defaults and bounds.
+
+## API differences
+
+### Errors
+
+Error bodies are `{"error": "A sentence.", "code": "..."}` instead of `{"detail": ...}`. `code` is there when a client may want to branch on it, such as `queue_full`, `missing_scope`, `upstream_error` or `too_many_attempts`. Validation errors are `422` with a map of field errors:
+
+```json
+{ "error": "Some fields need attention.", "errors": { "chunk_strategy": ["must be paragraph or recursive"] } }
+```
+
+The SDKs read `error`, then `detail`, and put the field map on the error object. See [Errors](/docs/api-reference/errors).
+
+### First run
+
+`POST /v1/auth/setup` needs `setup_code`, printed by `bigrag setup-code` (with Compose, `docker compose exec bigrag bigrag setup-code`). A wrong code answers `403`. `GET /v1/auth/setup-status` still reports `needs_setup`.
+
+### Readiness and status
+
+- `/health/ready` no longer has `redis`. `vector_store` now means pgvector is installed, with its version in `vector_store_version`. `docling` checks docling-serve.
+- `GET /v1/admin/vector-storage/overview` keeps its shape with `provider: "postgres"`, table sizes and pgvector's version.
+- Queue facts come from Postgres; worker heartbeat fields from Redis are gone.
+
+### Collections
+
+- Responses carry `vector_index`: `hnsw`, or `exact` for collections over 4000 dimensions, which are searched without an index. See [Collections](/docs/concepts/collections#dimensions-and-the-vector-index).
+- The embedding model and dimension still can't change after creation.
+
+### Documents and search
+
+- Document metadata is now copied onto every chunk. `filters` on document metadata, and tenant filters, now match; before, they silently matched nothing. See [Documents](/docs/concepts/documents#metadata-on-chunks).
+- New routes: `GET /v1/documents` lists documents across collections; `POST .../documents/{id}/cancel`, `POST .../documents/{id}/reprocess` and `POST .../documents/batch/reprocess`. Reprocessing a `ready` document usually answers `409`, because its staged file is deleted after ingestion.
+- `POST .../vectors/fetch` reads raw vectors by ID (scope `vector:read`), and `POST .../vectors/delete` takes `{ids}` or `{filter}`.
+- A provider failure during a query is `502` with code `upstream_error`.
+- `skip_cache` skips the query embedding cache. There is no query result cache any more.
+- A key pinned to a collection gets `403` on multi-collection and batch queries.
+
+### API keys and MCP
+
+- Keys can carry a `tenant`, which scopes what they read and write. See [Tenants](/docs/concepts/tenants).
+- `/mcp` takes an API key as a Bearer token; a session cookie gets `401`. A pinned key sees the scoped tools.
+- The `bigrag-mcp` command is now `bigrag mcp`, with `--url` (was `--base-url`) and `--api-key`. See [MCP](/docs/sdks/mcp).
+
+### Chat
+
+Chat is still stateless. The request key is used first, then the user's saved key, then the instance key, which is never sent to a custom base URL. Pin, tenant and not-found errors come back as HTTP errors before the stream starts. See [Chat](/docs/concepts/chat).
+
+## Deployment
+
+- One image, `yoginth/bigrag`, replaces `yoginth/bigrag-api` and `yoginth/bigrag-ui`. It serves the API and the admin UI on port 4000.
+- Compose runs `bigrag`, `postgres` (`pgvector/pgvector:1.0.0-pg18-trixie`) and `docling`, with an optional `bigrag-worker` profile. Redis is gone.
+- The Railway template is one bigRAG service beside Postgres and docling-serve.
+
+See [Docker](/docs/deployment/docker) and [Railway](/docs/deployment/railway).
