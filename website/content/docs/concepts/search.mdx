@@ -1,152 +1,189 @@
 ---
 title: Search
-description: Turbopuffer-backed semantic, keyword, and hybrid search.
+description: Semantic, keyword and hybrid search on Postgres and pgvector, reranking, the filter language, multi-collection and batch queries, and raw vectors.
 ---
 
-bigRAG exposes three search modes on Turbopuffer and an optional rerank pass. Pick a mode, set `top_k` and filters, and enable reranking only when a collection is configured for it.
+A query searches one collection's chunk table and returns the best chunks with their text, score, document and metadata. There are three modes, all in Postgres, and an optional rerank pass.
+
+```bash
+curl -X POST http://localhost:4000/v1/collections/handbook/query \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "How many PTO days do new hires get?", "search_mode": "hybrid", "top_k": 5}'
+```
+
+Queries need the `query:read` scope.
 
 ## Modes
 
-| Mode | Description |
-|------|-------------|
-| `semantic` | Default. Cosine similarity against vectors stored in Turbopuffer. |
-| `keyword` | Turbopuffer BM25 full-text matching over stored chunk text. No embedding involved. Quoted identifiers and trailing punctuation are normalized into searchable lexical tokens. |
-| `hybrid` | Runs Turbopuffer ANN and BM25 queries in parallel, then merges with reciprocal rank fusion. |
+| Mode | How it works | Best for |
+| --- | --- | --- |
+| `semantic` | Embeds the query and orders chunks by cosine similarity. | Questions and ideas phrased in your own words. |
+| `keyword` | Postgres full-text search, then scores chunks by how many query terms they contain. No embedding. | Exact terms: error codes, product names, IDs. |
+| `hybrid` | Runs both at once and fuses the two rankings. | Queries that mix a question with specific terms. |
+
+A query without `search_mode` uses the collection's `default_search_mode`, which is `semantic` unless you changed it.
 
 ### Semantic
 
-```bash
-curl -X POST http://localhost:4000/v1/collections/docs/query \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "What are the main findings about climate change?"}'
-```
+The query is embedded with the collection's model and compared with every chunk's vector by cosine distance. On collections up to 4000 dimensions this uses the HNSW index; bigRAG sets `hnsw.ef_search` to twice `top_k`, between 40 and 1000, so larger result sets stay accurate. With filters, the index scan keeps going until it finds enough matching rows (`hnsw.iterative_scan = relaxed_order`), so a selective filter doesn't starve the results.
 
-Best for natural language questions and conceptual queries.
+The score is `1 - cosine distance`, from 0 to 1.
 
 ### Keyword
 
-```bash
-curl -X POST http://localhost:4000/v1/collections/docs/query \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "ERR-4021", "search_mode": "keyword"}'
-```
+The query is split into terms: runs of letters and digits that may contain `_`, `.`, `:` and `-`, at least two characters long, lowercased. So `ERR-4021` and `v2.1.3` stay whole. bigRAG finds candidate chunks containing any term with `websearch_to_tsquery('simple', …)`, ranked by `ts_rank_cd`, and takes up to five times `top_k` of them (at most 200).
 
-Best for exact terms, product codes, IDs, proper nouns.
+Each candidate then scores the share of query terms it contains as whole words. A chunk with 2 of 3 terms scores 0.6667. Chunks with none score 0 and are dropped. Keyword search uses the `simple` text configuration: no stemming and no stop words, so it matches what you typed in any language.
 
 ### Hybrid
 
-```bash
-curl -X POST http://localhost:4000/v1/collections/docs/query \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "error code ERR-4021 authentication", "search_mode": "hybrid"}'
+Semantic and keyword search run in parallel, each for up to five times `top_k` results, and are merged with reciprocal rank fusion (RRF, k = 60). A chunk's fused score is the sum of `1 / (60 + rank)` over the lists it appears in, scaled so a chunk ranked first in both lists scores 1.
+
+## Query fields
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `query` | required | The text, up to 16000 characters. |
+| `search_mode` | collection default | `semantic`, `keyword` or `hybrid`. |
+| `top_k` | collection default | Results to return, from 1 to 200. |
+| `min_score` | collection default | Drop results scoring below this. |
+| `filters` | none | Conditions on metadata. See [Filters](#filters). |
+| `rerank` | collection setting | `true` or `false` to override the collection's `reranking_enabled`. |
+| `multimodal` | `false` | Return the multimodal elements each chunk covers, in multimodal collections. |
+| `skip_cache` | `false` | Embed the query again instead of using a cached embedding. |
+
+`min_score` applies to the final score: the cosine similarity, the keyword share, the fused score or the rerank score, whichever the query ended with. The scales differ, so a threshold that suits one mode may not suit another.
+
+## Results
+
+```json
+{
+  "results": [
+    {
+      "id": "0193f0c8-7a1e-7c55-9d0e-3f2b8a61c4d2_12",
+      "text": "New employees accrue 15 days of PTO per year…",
+      "score": 0.8312,
+      "document_id": "0193f0c8-7a1e-7c55-9d0e-3f2b8a61c4d2",
+      "document_filename": "pto-policy.pdf",
+      "chunk_index": 12,
+      "page_no": null,
+      "char_start": 10544,
+      "char_end": 11290,
+      "multimodal_elements": [],
+      "metadata": { "department": "hr", "year": 2025 }
+    }
+  ],
+  "query": "How many PTO days do new hires get?",
+  "collection": "handbook",
+  "total": 1,
+  "timings": { "embed_ms": 92.1, "search_ms": 6.4, "rerank_ms": 0, "cache_ms": 0, "total_ms": 101.7, "cache_hit": false }
+}
 ```
 
-Best for queries that mix natural language with specific terms.
+Every query is written to the query log, which feeds [collection analytics](/docs/concepts/collections#stats-and-analytics) and usage.
 
-## Turbopuffer retrieval layer
+## Reranking
 
-Each bigRAG collection maps to one Turbopuffer namespace. Document chunks are written with vectors, chunk text, metadata, document provenance, and backend-safe IDs, so semantic, keyword, hybrid, filter, export, truncate, and delete operations stay scoped to the collection.
+With reranking on, the results are sent to Cohere's rerank API, which reorders them and replaces each score with its relevance score. Turn it on per collection with `reranking_enabled`, or per query with `"rerank": true`. The model is the collection's `reranking_model`, `rerank-v3.5` by default.
 
-## Query parameters
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `query` | string | — | Required query text |
-| `top_k` | integer | Collection default | 1–200 |
-| `filters` | object | — | Metadata filters — see below |
-| `min_score` | float | Collection default | Drop hits below this score |
-| `search_mode` | string | Collection default | `semantic`, `keyword`, `hybrid` |
-| `rerank` | boolean | Collection setting | Force Cohere rerank on/off |
-| `skip_cache` | boolean | `false` | Bypass Redis query-result and query-embedding caches for one request |
+The Cohere key is the collection's `reranking_api_key`, or, for a collection that embeds with Cohere, its embedding key. With no key, or if Cohere fails, the results keep their original order and the failure is logged; the query still succeeds.
 
 ## Filters
 
-Pass a plain value for exact match, or use operators for more control:
-
-```json
-{ "filters": { "author": "Smith", "year": 2026 } }
-```
-
-| Operator | Description | Value Type |
-|----------|-------------|------------|
-| `$eq` | Equal | string, number, boolean |
-| `$ne` | Not equal | string, number, boolean |
-| `$gt` | Greater than | number |
-| `$gte` | Greater than or equal | number |
-| `$lt` | Less than | number |
-| `$lte` | Less than or equal | number |
-| `$in` | In list | array of strings or numbers |
+`filters` is a JSON object of conditions on chunk metadata. Every condition must hold: they're joined with AND.
 
 ```json
 {
   "filters": {
-    "year": { "$gte": 2024 },
-    "status": { "$in": ["published", "preprint"] },
-    "score": { "$gt": 0.8 }
+    "department": "hr",
+    "year": { "$gte": 2023, "$lt": 2026 },
+    "region": { "$in": ["emea", "apac"] },
+    "status": { "$ne": "draft" }
   }
 }
 ```
 
-Multiple filters are combined with AND. When a collection was created with `tenant_field`, bigRAG configures that field for backend filtering. Tenant-scoped API keys have their tenant filter applied automatically on query and chat requests. Session admins can pass explicit tenant filters. Unscoped API keys without a tenant cannot access tenant-guarded collections and receive `400`.
+| Form | Matches chunks where |
+| --- | --- |
+| `"field": value` | the field equals the value. |
+| `"field": {"$eq": value}` | the field equals the value. |
+| `"field": {"$ne": value}` | the field doesn't equal the value, or is missing. |
+| `"field": {"$gt": n}`, `$gte`, `$lt`, `$lte` | the field is a number and compares as stated. |
+| `"field": {"$in": [a, b, …]}` | the field equals any value in the list. An empty list matches nothing. |
 
-Keyword search uses Turbopuffer BM25 over the chunk `text` field. Hybrid search runs Turbopuffer ANN and BM25 queries, then merges the two result sets with normalized reciprocal rank fusion before optional reranking.
+- Values are strings, numbers or booleans. `$gt`, `$gte`, `$lt` and `$lte` take numbers, and never match a field holding a string.
+- Several operators on one field all apply: `{"$gte": 2023, "$lt": 2026}` is a range.
+- Field names use letters, digits and `_`, and don't start with a digit. Nested paths aren't supported.
+- A filter has at most 32 conditions.
+- An unknown operator, a bad value or a bad field name is `400` with `That filter is invalid: …`.
 
-## Reranking
+Three fields are columns rather than metadata:
 
-When `reranking_enabled` is set on a collection and a Cohere key is available, retrieved hits are re-scored by a Cohere cross-encoder (`rerank-v3.5` by default). Save `reranking_api_key` on the collection, or use a Cohere embedding preset/key if the collection itself embeds with Cohere. Queries skip the rerank pass instead of failing when reranking is enabled but no usable Cohere key is configured. Override per query with `"rerank": false` to measure lift, or `"rerank": true` on a collection that has it disabled.
+| Field | Compares |
+| --- | --- |
+| `id` | The chunk ID, as a string. |
+| `document_id` | The document's ID. `""` matches raw vectors, which have no document. |
+| `chunk_index` | The chunk's position in its document, as a number. |
 
-## Timings
+Filters see the document's metadata, because ingestion copies it onto every chunk. See [Metadata on chunks](/docs/concepts/documents#metadata-on-chunks).
 
-Every response includes a `timings` breakdown:
+### Filters you don't set
+
+An API key pinned to a collection can only query that collection; any other is `404`. An API key with a tenant gets a filter on the collection's tenant field added to every query, which overrides any condition on that field in `filters`. See [Tenants](/docs/concepts/tenants).
+
+## Several collections at once
+
+`POST /v1/query` runs one query across up to 20 collections and merges the results by score:
 
 ```json
-"timings": {
-  "embed_ms": 18.2,
-  "search_ms": 12.4,
-  "rerank_ms": 31.5,
-  "cache_ms": 0,
-  "total_ms": 62.8,
-  "cache_hit": false
+{ "query": "data retention", "collections": ["handbook", "legal"], "top_k": 10, "search_mode": "hybrid" }
+```
+
+Each result carries its `collection`. Collections are searched in parallel, eight at a time, with a two-minute limit. Scores are compared as they are, so merge collections that use the same mode and similar models.
+
+`POST /v1/batch/query` runs up to 20 independent queries in one request, each with its own `collection` and fields, and returns one response per query in order:
+
+```json
+{
+  "queries": [
+    { "collection": "handbook", "query": "PTO policy" },
+    { "collection": "legal", "query": "GDPR", "search_mode": "keyword", "top_k": 3 }
+  ]
 }
 ```
 
-When a query-result cache entry is reused, `cache_hit` is `true`, `cache_ms` contains the Redis lookup time, and the embed/search/rerank timings stay at zero instead of replaying the original uncached request's latencies. Set `"skip_cache": true` to force a live retrieval for one request without reading or writing Redis query caches.
+Multi-collection and batch queries don't read collection defaults: a field you leave out uses the built-in default (`top_k` 10, `semantic`, no `min_score`). Keys pinned to a collection can't use either endpoint (`403`).
 
-## Multi-Collection Query
+## Errors
+
+| Status | When |
+| --- | --- |
+| `400` | Invalid filter, or the collection has no embedding model. |
+| `404` | No such collection, or the key is pinned to another one. |
+| `422` | `query`, `top_k` or `search_mode` is invalid, or a semantic query is empty. |
+| `502` with `code: "upstream_error"` | The embedding provider refused, timed out, couldn't be reached or returned a vector of the wrong size. |
+
+## Raw vectors
+
+You can skip ingestion and write vectors you made yourself. They live in the same chunk table as ingested chunks and are found by every search mode: semantic by their embedding, keyword by their `text`.
 
 ```bash
-curl -X POST http://localhost:4000/v1/query \
+curl -X POST http://localhost:4000/v1/collections/handbook/vectors/upsert \
   -H "Authorization: Bearer $BIGRAG_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"query":"machine learning","collections":["docs","papers"],"top_k":20}'
+  -d '{"vectors": [{"id": "faq-17", "embedding": [0.012, -0.044, …], "text": "Our office is closed on public holidays.", "metadata": {"source": "faq"}}]}'
 ```
 
-Each result includes a `collection` field. Useful when you've split content across collections by domain, tenant, or embedding model and want one unified answer.
+| Endpoint | Scope | What it does |
+| --- | --- | --- |
+| `POST /v1/collections/{name}/vectors/upsert` | `vector:write` | Writes up to `max_vector_upsert_count` (1000) vectors. An existing `id` is replaced. |
+| `POST /v1/collections/{name}/vectors/fetch` | `vector:read` | Returns vectors by `ids`, with their embeddings. |
+| `POST /v1/collections/{name}/vectors/delete` | `vector:delete` | Deletes by `ids` (up to `max_vector_delete_count`, 10000) or by a `filter`, not both. |
 
-## Batch Query
+- Every `embedding` must have exactly the collection's dimension, or the request is `400`.
+- `text` is limited to `max_vector_text_chars` (100000) and `metadata` to `max_vector_metadata_bytes` (65536) per vector; more is `413`.
+- Raw vectors have no `document_id`. Upserting with an ID like `<document_id>_<n>` replaces that ingested chunk.
+- A delete filter uses the [filter language](#filters). `{"filter": {"source": "faq"}}` deletes every vector with that metadata, including ingested chunks.
 
-Up to 20 independent queries, executed in parallel:
-
-```bash
-curl -X POST http://localhost:4000/v1/batch/query \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "queries": [
-      {"collection": "docs", "query": "authentication", "top_k": 5},
-      {"collection": "papers", "query": "neural networks", "top_k": 10, "search_mode": "hybrid"}
-    ]
-  }'
-```
-
-## Analytics
-
-```bash
-curl http://localhost:4000/v1/collections/docs/analytics \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
-```
-
-Returns 24h / 7d / 30d aggregates — query count, average latency, average score, top queries. Cached for five minutes.
+See the [Query API](/docs/api-reference/query) and [Vectors API](/docs/api-reference/vectors) for the full request and response shapes.

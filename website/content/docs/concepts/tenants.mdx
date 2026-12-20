@@ -1,0 +1,78 @@
+---
+title: Tenants and pinned keys
+description: Keep customers apart with collections split by a tenant field, keys limited to one tenant, and keys pinned to one collection.
+---
+
+bigRAG gives you two ways to keep one customer's data away from another's. A **pinned key** can only reach one collection. A **tenant key** can only reach one tenant's documents inside a collection that is split by tenant. You can use both on the same key.
+
+## Pinned keys
+
+Set `collection` when you mint an API key, and the key is pinned to that collection:
+
+```json
+{ "name": "acme-app", "scopes": ["query:read", "document:upload"], "collection": "acme" }
+```
+
+A pinned key:
+
+- sees `404` for every other collection, as if it didn't exist;
+- gets `403` on routes that span collections or change the set of collections: listing and creating collections, `POST /v1/query`, `POST /v1/batch/query`, instance stats and usage;
+- can run [evaluation](/docs/concepts/evaluation) only on its own collection.
+
+The collection must exist when you pin the key. MCP servers can be pinned the same way, and then show the scoped tool set.
+
+## Tenant-split collections
+
+Give a collection a `tenant_field` when you create it. It names a metadata key, such as `tenant_id`, that every document and raw vector must carry. It can't change later.
+
+```json
+{ "name": "shared", "tenant_field": "tenant_id" }
+```
+
+From then on:
+
+- Every upload needs `metadata.tenant_id`, and every raw vector needs it in its metadata. Without it, bigRAG answers `400`.
+- Each chunk carries its document's metadata, so search filters on `tenant_id` work on every chunk. See [Documents](/docs/concepts/documents).
+
+## Tenant keys
+
+Set `tenant` when you mint an API key, and the key is limited to that tenant:
+
+```json
+{ "name": "acme", "scopes": ["query:read", "document:upload", "document:read"], "tenant": "acme" }
+```
+
+In a tenant-split collection, a tenant key:
+
+- has `tenant_field = <tenant>` added to every search, chat, evaluation, document list and raw vector fetch, on top of your own filters. A filter of yours on the same field is replaced, so it can't widen the search;
+- has `metadata.<tenant_field>` set to its tenant on every upload and raw vector, whatever the request says;
+- gets `404` for a document of another tenant, and can only delete its own tenant's documents and vectors. A vector delete filter that names another tenant gets `422`.
+
+In collections without a `tenant_field`, the `tenant` value has no effect.
+
+## Who may skip the tenant
+
+| Caller | In a tenant-split collection |
+| --- | --- |
+| API key with `tenant` | Limited to that tenant. |
+| API key without `tenant` | `400`: "This collection is split by tenant, and this API key isn't scoped to a tenant." |
+| Admin signed in | Sees every tenant. Pass a filter on the tenant field to look at one. Uploads must set the field. |
+
+Members signed in to the admin UI are treated like a key without a tenant.
+
+## Connectors and tenants
+
+An S3 connector source can carry a tenant. When the collection is split by tenant, put the tenant in the source's `metadata` under the collection's tenant field:
+
+```json
+{ "collection_name": "shared", "bucket": "acme-files", "metadata": { "tenant_id": "acme" }, "...": "..." }
+```
+
+bigRAG keeps it as the source's `tenant_id` and writes it into every document the source syncs, so those documents belong to that tenant. See [Connectors](/docs/concepts/connectors).
+
+## Which to use
+
+- **One collection per customer**, with pinned keys, is the simplest. Each collection has its own table and index, and deleting a customer is deleting a collection.
+- **One shared collection** with a `tenant_field` and tenant keys scales to many small customers without a table each.
+
+The [multi-tenant SaaS cookbook](/docs/cookbook/multi-tenant-saas) walks through both.

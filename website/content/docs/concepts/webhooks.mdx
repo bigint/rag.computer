@@ -1,121 +1,148 @@
 ---
 title: Webhooks
-description: Get notified when collections and connectors change with HMAC-signed webhook payloads.
+description: Get signed HTTP calls when collections change and connector syncs run, with retries, delivery history and replay.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-
-Webhooks push notifications when data operations change state. They're useful for triggering downstream workflows when connector syncs finish or collections change.
+A webhook is a URL that bigRAG calls when something happens. Each call is a JSON `POST`, signed with the webhook's secret, and retried if your endpoint fails. Admins manage webhooks under **Webhooks** or with the [Webhooks API](/docs/api-reference/webhooks).
 
 ## Events
 
-| Event | Description |
-|-------|-------------|
-| `collection.created` | Collection was created |
-| `collection.updated` | Collection settings changed |
-| `collection.deleted` | Collection was deleted |
-| `collection.truncated` | Collection documents were removed |
-| `connector.sync.started` | Connector sync started |
-| `connector.sync.completed` | Connector sync completed without failures |
-| `connector.sync.failed` | Connector sync failed or completed with failed items |
+| Event | When |
+| --- | --- |
+| `collection.created` | A collection is created. |
+| `collection.updated` | A collection's settings change. |
+| `collection.deleted` | A collection is deleted. |
+| `collection.truncated` | A collection's documents and chunks are removed. |
+| `connector.sync.started` | A connector sync starts. |
+| `connector.sync.completed` | A connector sync finishes without errors. |
+| `connector.sync.failed` | A connector sync fails, or some of its files fail. |
 
-## Registering a Webhook
+`webhook.test` is sent only by **Send test**. You can't subscribe to it.
+
+Document ingestion doesn't send webhooks. Watch a document's status with the API or the admin UI instead.
+
+## Create a webhook
 
 ```bash
-curl -X POST http://localhost:4000/v1/admin/webhooks \
-  -b cookies.txt \
+curl -X POST https://rag.example.com/v1/admin/webhooks \
+  -b cookies.txt -H "Origin: https://rag.example.com" \
   -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://example.com/webhook",
-    "events": ["collection.truncated", "connector.sync.failed"],
-    "collections": ["knowledge_base"]
-  }'
+  -d '{"url": "https://hooks.example.com/bigrag", "events": ["collection.created", "connector.sync.failed"], "collections": ["docs"]}'
 ```
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `url` | string | yes | Delivery URL. HTTPS is required unless `allow_local_webhooks` is enabled and the URL is loopback HTTP |
-| `events` | string[] | yes | Event types to subscribe to |
-| `collections` | string[] | no | Filter by collection names (`null` = all) |
+- `url` must be `https`. With `allow_local_webhooks` on, `http` is allowed too.
+- `events` lists at least one event.
+- `collections` limits the webhook to those collections. Leave it out, or send an empty list, for every collection; the webhook then shows `collections: null`.
 
-<Callout type="warn">
-The response includes a `secret` field that is shown only once. Store it — it's used to verify webhook signatures.
-</Callout>
+The response includes `secret`, which starts with `whsec_`. It is shown once. bigRAG keeps it sealed and has no way to show it again or rotate it: to change a secret, delete the webhook and create a new one.
 
-## Payload Format
+A URL that can't be read, has no host or isn't `https` is a validation error, `422`. A URL that resolves to a private, loopback or reserved address is refused with `400`, unless `allow_local_webhooks` is on. An instance holds at most `webhook_max_count` webhooks (50 by default).
 
-Webhook events use a common envelope:
+## Payload
 
 ```json
 {
-  "event": "connector.sync.completed",
-  "timestamp": "2026-05-22T00:00:00Z",
+  "event": "collection.created",
+  "timestamp": "2026-12-20T10:15:30.123456+00:00",
   "collection": "docs",
   "data": {
-    "provider": "s3",
-    "source_id": "source-id",
-    "job_id": "job-id",
-    "status": "complete",
-    "counts": {
-      "found": 12,
-      "created": 2,
-      "updated": 1,
-      "skipped": 9,
-      "deleted": 0,
-      "failed": 0
-    }
+    "collection_id": "019...",
+    "name": "docs",
+    "provider": "openai",
+    "model": "text-embedding-3-small",
+    "dimension": 1536
   }
 }
 ```
 
-Collection filters apply to collection-scoped events.
+`data` by event:
 
-## Signature Verification
+| Event | `data` |
+| --- | --- |
+| `collection.created` | `collection_id`, `name`, `provider`, `model`, `dimension` |
+| `collection.updated` | `collection_id`, `name`, `fields` (the names of the fields that changed) |
+| `collection.deleted`, `collection.truncated` | `collection_id`, `name` |
+| `connector.sync.started` | `provider`, `source_id`, `job_id`, `trigger`, `collection`, `status` |
+| `connector.sync.completed`, `connector.sync.failed` | the same, plus `error_message` and `counts` (`found`, `created`, `updated`, `skipped`, `deleted`, `failed`) |
 
-Each delivery includes an `X-BigRAG-Signature` header with an HMAC-SHA256 signature:
+## Headers
 
+| Header | Value |
+| --- | --- |
+| `X-BigRAG-Signature` | `sha256=` and the hex HMAC-SHA256 of `{timestamp}.{body}` with the webhook secret. |
+| `X-BigRAG-Timestamp` | Unix seconds when the request was signed. |
+| `X-BigRAG-Event` | The event name. |
+| `X-BigRAG-Delivery` | The delivery ID. Retries and replays of one delivery keep it, so use it to drop duplicates. |
+| `User-Agent` | `bigrag-webhooks/1.0` |
+
+## Verify the signature
+
+Compute the HMAC over the raw body, before any JSON parsing, and compare in constant time. Reject requests whose timestamp is more than a few minutes old.
+
+<Tabs items={["TypeScript", "Python"]}>
+<Tab value="TypeScript">
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export const verifyBigRAG = (
+  secret: string,
+  rawBody: string,
+  timestamp: string,
+  signature: string,
+  toleranceSeconds = 300
+): boolean => {
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > toleranceSeconds) return false;
+  const expected = `sha256=${createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex")}`;
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 ```
-X-BigRAG-Signature: sha256=<hex digest>
-X-BigRAG-Timestamp: <unix timestamp>
-X-BigRAG-Event: connector.sync.completed
-X-BigRAG-Delivery: <delivery-uuid>
-```
 
-Verify by computing `HMAC-SHA256(webhook_secret, "{timestamp}.{raw_body}")`:
+</Tab>
+<Tab value="Python">
 
 ```python
 import hashlib
 import hmac
+import time
 
-def verify(payload: bytes, secret: str, timestamp: str, signature: str) -> bool:
-    signed_payload = timestamp.encode() + b"." + payload
-    expected = "sha256=" + hmac.HMAC(
-        secret.encode(), signed_payload, hashlib.sha256
-    ).hexdigest()
+
+def verify_bigrag(secret: str, raw_body: bytes, timestamp: str, signature: str, tolerance: int = 300) -> bool:
+    try:
+        age = abs(time.time() - int(timestamp))
+    except ValueError:
+        return False
+    if age > tolerance:
+        return False
+    message = timestamp.encode() + b"." + raw_body
+    expected = "sha256=" + hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
 ```
 
-## Retry Policy
+</Tab>
+</Tabs>
 
-Failed deliveries are stored in the delivery outbox before the first attempt. Retries use the configured exponential backoff window and remain `pending` with `next_retry_at` until the next due attempt, so process restarts can resume delivery. After all attempts, the delivery is marked `failed`.
+## Delivery and retries
 
-Check delivery history:
+Events are written to an outbox in the same transaction as the change, so a webhook fires only for changes that were saved. A worker sends them, up to 25 at a time and one at a time per webhook.
 
-```bash
-curl http://localhost:4000/v1/admin/webhooks/{id}/deliveries \
-  -b cookies.txt
-```
+- Any `2xx` answer marks the delivery `delivered`. Redirects are not followed and count as failures.
+- Other answers, timeouts and connection errors are retried after the delays in `webhook_retry_delays`: 10, 30 and 90 seconds by default, each ±25%. That is 4 attempts in all.
+- When the attempts run out, the delivery is `failed`.
+- A URL that resolves to a blocked address at send time fails at once, without retries.
 
-## Testing
+Each attempt waits up to `webhook_delivery_timeout` seconds (10 by default). Delivery history is kept for `webhook_delivery_retention_days` (90 by default).
 
-Send a `webhook.test` event to verify your endpoint is reachable:
+## Test and replay
 
-```bash
-curl -X POST http://localhost:4000/v1/admin/webhooks/{id}/test \
-  -b cookies.txt
-```
+- **Send test** (`POST /v1/admin/webhooks/{id}/test`) sends a signed `webhook.test` event with only `event` and `timestamp`, and returns the result at once: `status`, `status_code` and `error`.
+- **Replay** (`POST /v1/admin/webhooks/{id}/deliveries/{delivery_id}/replay`) sends a past delivery's payload again with a fresh timestamp and the same delivery ID, and returns the result. It doesn't change the stored delivery.
 
-## Limits
+Both are recorded in the [audit log](/docs/concepts/security#audit-log).
 
-- Maximum 50 webhooks per instance
-- Delivery timeout: 10 seconds (configurable via `BIGRAG_WEBHOOK_DELIVERY_TIMEOUT`)
+## Turn a webhook off
+
+Set `active` to `false` with `PUT /v1/admin/webhooks/{id}`. bigRAG stops queuing deliveries for it until you turn it on again.

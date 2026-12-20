@@ -1,118 +1,148 @@
 ---
-title: Security & Auth Model
-description: Admin accounts, sessions, API keys, scopes, and audit.
+title: Security
+description: Admin accounts, sessions, API keys and scopes, origin checks, sealed secrets, outbound URL policy, and the audit and access logs.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+bigRAG has two kinds of credentials: a session cookie for people in the admin UI, and API keys for programs. This page explains how each one works and what protects them. The request and response shapes are in [Authentication](/docs/api-reference/authentication) and [API keys](/docs/api-reference/api-keys).
 
-bigRAG's auth model has two credential types, one scope system, and an immutable audit log. This page is the high-level map; the API shapes live under [API Reference → Authentication](/docs/api-reference/authentication).
+## First run and the setup code
 
-## The two credentials
+A new instance has no users. The admin UI opens on a **Welcome** page that creates the first account. It asks for a setup code, which proves you run the server.
 
-| Credential | Used by | Lifetime | Revocation |
-|------------|---------|----------|-----------|
-| **Session cookie** | admin UI, browser flows | `BIGRAG_SESSION_EXPIRY_HOURS` (default 7 days) | `/v1/auth/logout`, `/v1/auth/logout-all`, or cleanup sweeper |
-| **API key** (`bigrag_sk_…`) | SDKs, backend services, CI | Indefinite unless `expires_at` set | `DELETE /v1/admin/api-keys/{id}` or `active: false` |
+The setup code comes from `BIGRAG_SECRET_KEY` (HKDF-SHA256, 20 hex characters). It is printed in the server log at startup, and you can print it again at any time:
 
-## First-run setup
+```bash
+docker compose exec bigrag bigrag setup-code
+```
 
-A fresh install has no users. The server exposes exactly one unauthenticated admin-capable endpoint: `POST /v1/auth/setup`. It works once. After the first admin exists, subsequent calls return `409` and every admin endpoint requires auth.
+The same code works until the first account exists. After that, `POST /v1/auth/setup` answers `409`. Wrong codes count toward the sign-in limit below. Changing `BIGRAG_SECRET_KEY` changes the code.
 
-The admin UI walks through this at `http://localhost:3000/setup`.
+If you lose the admin password, set a new one from the server:
 
-## Roles
+```bash
+docker compose exec bigrag bigrag reset-password admin@example.com
+```
 
-Two roles only. RBAC is intentionally coarse — fine-grained control lives on API keys via scopes.
+## Accounts and roles
+
+Each account has an email, an optional display name and a password of 8 to 256 characters, hashed with Argon2id. There are two roles:
 
 | Role | Can |
-|------|-----|
-| `admin` | Everything: users, keys, collections, webhooks, audit |
-| `member` | Read `/v1/auth/me`, read/write own `/v1/auth/preferences`, log out |
+| --- | --- |
+| `admin` | Everything: collections, documents, models, connectors, webhooks, API keys, MCP servers, users, settings, audit and access logs. |
+| `member` | Everything outside the admin pages: collections, documents, search, chat and evaluation. |
 
-`member` accounts are useful for admin UI users who need a read-only pane of glass.
+The first account is an admin. Admins add everyone else under **Users**.
 
-## Browser origin checks
+## Sessions
 
-Session-cookie mutating requests must include an `Origin` header that matches the API origin or one of the configured `BIGRAG_CORS_ORIGINS`. This protects the direct-CORS admin UI from cross-site request forgery while still allowing API-key clients to use normal bearer authentication.
+Signing in sets the `bigrag_session` cookie. It is `HttpOnly`, lasts 7 days, and is `Secure` when `BIGRAG_URL` is `https`. The runtime settings `session_cookie_secure`, `session_cookie_samesite` (`lax` by default) and `session_cookie_domain` adjust it; `none` always makes the cookie `Secure`.
 
-## Session-only endpoints
+- `POST /v1/auth/logout` ends this session.
+- `POST /v1/auth/logout-all` ends every session of your account.
+- Changing your password ends every session of your account, this one too.
 
-A session cookie is strictly stronger than an API key. The following endpoints refuse API keys (even admin-scoped ones) to prevent a compromised key from escalating:
+After 10 failed sign-ins for one email from one address within 15 minutes, bigRAG answers `429` with the code `too_many_attempts` and a `Retry-After` header. Setup attempts are limited the same way, per address.
 
-- `/v1/admin/users/**`
-- `/v1/admin/api-keys/**`
-- `/v1/admin/audit/**`
-- `/v1/admin/webhooks/**`
-- `/v1/admin/embedding-presets/**`
-- `/v1/auth/preferences`
-- `POST /v1/auth/password`
-- `POST /v1/auth/logout-all`
+## Host and origin checks
 
-If you need to automate any of these, proxy through a trusted service that holds a dedicated admin account and uses session auth internally.
+bigRAG only answers requests for the host in `BIGRAG_URL`. Any other `Host` gets `403`, except the health checks `/up` and `/health`.
 
-## Scopes on API keys
+A signed-in change (`POST`, `PUT`, `PATCH`, `DELETE` with the session cookie) must carry an `Origin` header equal to `BIGRAG_URL`'s origin or one of the `cors_origins` runtime setting. Otherwise bigRAG answers `403` with the code `csrf`. Requests with an API key skip this check: a bearer token can't be sent by another site.
 
-Scopes are `resource:action` pairs. Full-access keys are stored with `["*:*"]`; legacy keys without `scopes` are also treated as full access. Any narrower scope list is restricted to the union of those patterns. `*` is a wildcard.
+`cors_origins` also controls CORS. An exact origin gets credentials; `*` lets any site call the API with an API key but never with the cookie.
 
-```
-collection:read          # GET /v1/collections, GET /v1/collections/{name}, stats
-collection:write         # POST, PUT collections
-collection:delete        # DELETE collections, truncate
-document:upload          # POST /v1/collections/{name}/documents, batch upload, upload sessions
-document:read            # GET documents, chunks, elements, batch get/status, /v1/documents/{id}
-document:delete          # DELETE documents, batch delete
-query:read               # POST /query, /batch/query, /collections/{name}/query
-chat:read                # GET /v1/chat/question-suggestions
-chat:write               # POST /v1/chat, POST /v1/chat/question-suggestions
-vector:write             # POST /v1/collections/{name}/vectors/upsert
-vector:delete            # POST /v1/collections/{name}/vectors/delete
-audit:read               # GET /v1/usage
-*:*                      # full access
+## Admin pages need a session
+
+Every `/v1/admin/...` route, and connectors, need an **admin signed in with a session**. API keys get `403` there, whatever their scopes. Changing your password and your preferences need a session too. This keeps a leaked key from minting more keys, adding users or reading the audit log.
+
+To automate admin work, sign in as an admin from a trusted service and send the cookie with an `Origin` header.
+
+## API keys
+
+API keys look like `bigrag_sk_` followed by 52 characters. Admins mint them under **API keys**. The full key is shown once; bigRAG keeps only its SHA-256 digest and the first characters as a prefix to tell keys apart.
+
+Send a key as a bearer token:
+
+```bash
+curl https://rag.example.com/v1/collections \
+  -H "Authorization: Bearer bigrag_sk_..."
 ```
 
-Missing-scope calls return `403` with `{"detail": "API key missing required scope: <scope>"}`.
+A key can carry:
 
-Collection-pinned keys apply that pin consistently, including the global document-read helpers under `/v1/documents/{id}`.
+| Field | Meaning |
+| --- | --- |
+| `scopes` | What it may do. Empty means `*:*`, full access to non-admin routes. |
+| `expires_at` | When it stops working. Unset never expires. |
+| `collection` | Pins the key to one collection. See [Tenants and pinned keys](/docs/concepts/tenants). |
+| `tenant` | Limits the key to one tenant's documents in tenant-split collections. |
+| `active` | `false` turns the key off without deleting it. |
 
-Collections created with `tenant_field` require that field in upload metadata and raw vector metadata. Tenant-scoped API keys get tenant filters applied automatically on query, chat, document listing, and document reads. Session admins can use explicit tenant filters. Unscoped API keys without a tenant are denied with `400` before tenant-guarded retrieval.
+**Rotate** gives the key a new secret and turns it on again. The old secret stops working at once. **Delete** removes it.
+
+### Scopes
+
+A scope is `resource:action`. Either part can be `*`.
+
+| Scope | Allows |
+| --- | --- |
+| `collection:read` | List and read collections, stats, analytics, usage per collection, status pages. |
+| `collection:write` | Create and update collections. |
+| `collection:delete` | Delete and truncate collections. |
+| `document:upload` | Upload documents, batch uploads, upload sessions, reprocess. |
+| `document:read` | List and read documents, chunks and elements. |
+| `document:delete` | Delete and cancel documents. |
+| `query:read` | Search a collection, multi-collection and batch queries, evaluation. |
+| `vector:read` | Fetch raw vectors. |
+| `vector:write` | Upsert raw vectors. |
+| `vector:delete` | Delete raw vectors. |
+| `chat:read` | Read saved question suggestions. |
+| `chat:write` | Chat and generate question suggestions. |
+| `audit:read` | Read instance usage (`GET /v1/usage`). |
+| `*:*` | All of the above. |
+
+A missing scope answers `403` with the code `missing_scope` and names the scope. The resources `webhook`, `api_key` and `user` are accepted for future use, but their routes need an admin session.
+
+### MCP keys
+
+Keys made under **MCP servers** are API keys with the scopes `collection:read`, `document:read` and `query:read`, optionally pinned to one collection. They are listed apart from other keys and rotate the same way. See [MCP](/docs/sdks/mcp).
+
+## Sealed secrets
+
+Provider API keys, embedding preset keys, the instance chat and embedding keys, users' saved chat keys, webhook secrets, S3 connector credentials and cached embeddings are sealed with AES-256-GCM under `BIGRAG_SECRETS_KEY`. Each value is bound to its row, so a sealed value copied to another row doesn't open. The API never returns them: responses say only whether one is set.
+
+Keep `BIGRAG_SECRETS_KEY` with your backups. Without it, sealed values can't be read. See [Encryption](/docs/deployment/encryption).
+
+## Outbound URL policy
+
+bigRAG calls URLs you give it. For embedding and chat base URLs and webhook URLs, it resolves the host before it connects and refuses:
+
+- schemes other than `http` and `https`, and URLs with credentials in them;
+- private, loopback, link-local and reserved addresses;
+- plain `http` to public addresses, and redirects to another host.
+
+To reach a model server on your own network, add its base URL to `allowed_embedding_base_urls` or `allowed_chat_base_urls`, or turn on `allow_private_embedding_base_urls` or `allow_private_chat_base_urls`. Webhooks to loopback or private addresses need `allow_local_webhooks`. S3 connector endpoints are not checked this way: only admins can set them. See [Configuration](/docs/getting-started/configuration#runtime-settings).
+
+## Client addresses
+
+The audit log, the access log and the sign-in limit use the client's address. Behind a reverse proxy, list the proxy's ranges in `trusted_proxies` so bigRAG reads `X-Forwarded-For` from it. Without it, forwarded headers are ignored.
 
 ## Audit log
 
-Every state-changing admin action writes a row to `audit_log` with actor, IP, user-agent, resource, and metadata. Reads don't. Entries are immutable.
+Every change made through the API writes an audit row in the same transaction: who did it (account or API key), the action such as `collection.create` or `api_key.rotate`, the resource, the address, the user agent and a few safe details. Reads aren't recorded. Admins read it under **Audit log** or with `GET /v1/admin/audit`. Audit rows are kept forever. See [Audit](/docs/api-reference/audit).
 
-- **Read**: `GET /v1/admin/audit`
-- **Filter**: `actor`, `action`, `resource_type`, `start_date`, `end_date`
-- **Pipe to SIEM**: scrape on a schedule or run `logout-all` + audit export on the `session.*` events
+## Access log
 
-The [Audit API Reference](/docs/api-reference/audit) lists the full action vocabulary.
+Retrieval traffic writes an access row after the response: `query.run`, `query.multi`, `query.batch`, `evaluation.run`, `chat.generate`, `vectors.upsert` and `vectors.delete`. Each row has the caller, method, route, status, latency, collection and request ID, plus a hash of the query and a summary of the filters. Query text, prompts, documents and keys are never stored.
 
-## RAG access log
+Admins read it under **Access log** or with `GET /v1/admin/access/logs` and `/overview`. Rows older than `access_log_retention_days` (90 by default) are removed daily.
 
-RAG calls write a non-blocking row to `access_log` with actor/API-key context when available, method, path, route, status, latency, IP, user-agent, collection context, and safe endpoint metadata. This covers query, batch query, vector mutation, and evaluation calls. Admin UI refreshes, admin reads, collection listing, and other control-plane traffic are excluded. Raw request bodies, prompts, document content, and credentials are not stored.
+## Checklist
 
-- **Overview**: `GET /v1/admin/access/overview`
-- **Rows**: `GET /v1/admin/access/logs`
-- **Retention**: cleanup removes access-log rows older than 90 days by default
+- Serve bigRAG over HTTPS and set `BIGRAG_URL` to that address.
+- Keep `BIGRAG_SECRET_KEY` and `BIGRAG_SECRETS_KEY` secret, and back up the second one.
+- Mint one key per service, with the scopes it needs, a pin or tenant where it fits, and an expiry.
+- Set `trusted_proxies` when a proxy sits in front.
 
-## Passwords
-
-- Argon2id hashed at rest, re-hashed transparently on login when older params are detected
-- Minimum 8 characters (enforced at `/setup`, user create, and password change)
-- Changing a password calls `logout-all` for that user
-- The server refuses to return any hash or key — only `has_password` / `has_api_key` flags where relevant
-
-## Production posture
-
-Run with `BIGRAG_ENV=prod` — the server refuses to boot if:
-
-- `BIGRAG_SESSION_COOKIE_SECURE` is `false`
-- `BIGRAG_HOST` binds publicly without `BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD=true`
-- `BIGRAG_SESSION_COOKIE_DOMAIN` is set without trusted proxies
-- `BIGRAG_MASTER_KEY` is unset
-- Postgres is still using the shipped `bigrag:bigrag` default password
-
-See [Production](/docs/deployment/production) for the full hardening checklist.
-
-<Callout type="warn">
-Anything holding an API key — CI runner, laptop, container image layer — can act as that key until you revoke it. Mint a key per service, set `expires_at`, and rotate on any suspicion.
-</Callout>
+See [Production](/docs/deployment/production) for the rest.

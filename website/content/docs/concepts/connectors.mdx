@@ -1,0 +1,82 @@
+---
+title: Connectors
+description: Mirror an S3 or R2 bucket prefix into a collection, on demand or on a schedule.
+---
+
+A connector source mirrors files from outside bigRAG into a collection. bigRAG has one provider, `s3`, which reads any S3-compatible store: AWS S3, Cloudflare R2, MinIO and others. Admins manage sources under **Connectors**, from a collection's **Connectors** tab, or with the [Connectors API](/docs/api-reference/connectors).
+
+## Add a source
+
+A source is a bucket, an optional prefix and credentials, tied to one collection:
+
+```bash
+curl -X POST https://rag.example.com/v1/connectors/s3/sources \
+  -b cookies.txt -H "Origin: https://rag.example.com" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "collection_name": "docs",
+    "bucket": "company-docs",
+    "prefix": "handbook/",
+    "region": "eu-west-1",
+    "access_key_id": "AKIA...",
+    "secret_access_key": "...",
+    "schedule_enabled": true,
+    "sync_interval_hours": 24
+  }'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `collection_name` | The collection the files go into. It must exist. |
+| `bucket`, `prefix` | Where the files are. Every supported file under the prefix is synced. |
+| `region` | The bucket's region. Defaults to `us-east-1`; R2 endpoints always use `auto`. |
+| `endpoint_url` | For stores other than AWS, such as `https://<account>.r2.cloudflarestorage.com`. |
+| `force_path_style` | Address the bucket in the path instead of the host name, for MinIO and similar. |
+| `access_key_id`, `secret_access_key`, `session_token` | Credentials with permission to list and read the prefix. |
+| `schedule_enabled` | Sync on a schedule. On by default. |
+| `sync_interval_hours` | Hours between scheduled syncs, 1 to 720. Defaults to 24. |
+| `metadata` | Extra fields kept with the source. In a tenant-split collection, the tenant goes here. |
+
+Before saving, bigRAG connects with the credentials and checks it can list the bucket. Bad credentials or a missing bucket answer `400`. Saving starts the first sync at once.
+
+The credentials are sealed with `BIGRAG_SECRETS_KEY` and never returned: the source shows only `has_credentials`. To change them, send new ones with `PATCH`.
+
+## How a sync works
+
+A sync is a job with a trigger: `initial` when the source is created, `manual` from **Sync now** or `POST .../sources/{id}/sync`, or `scheduled`. One source runs one sync at a time; asking for another while it syncs answers `400`.
+
+1. bigRAG lists the objects under the prefix and keeps the ones it can ingest. Folders and unsupported file types are passed over.
+2. Objects whose ETag hasn't changed since the last sync are **skipped**.
+3. New objects are downloaded and become new documents. Changed objects replace their document. Downloads run `connector_download_concurrency` at a time (10 by default).
+4. Objects that are gone from the bucket have their documents **deleted**.
+5. New and changed documents are queued for [ingestion](/docs/concepts/documents) like uploads.
+
+Documents from a sync carry `metadata.source = "s3"` and `metadata.s3` with the bucket, prefix, key, ETag, size and modified time. Search filters can match the top-level fields, for example `{"source": "s3"}`.
+
+If the ingestion queue is full, the sync stops adding files and the rest wait for the next run.
+
+### The delete guard
+
+If more than `connector_max_delete_percent` (50 by default) of a source's tracked files are missing in one sync, bigRAG refuses to delete them and the sync fails with a message. This protects you from a wrong prefix or an empty listing wiping a collection. Sources with fewer than 10 tracked files skip the check. Fix the source, or raise the setting, and sync again.
+
+## Status and jobs
+
+A source's `status` is `idle`, `syncing` or `error`, with `last_sync_at`, `next_sync_at` and `last_error`. The admin UI shows live progress as the sync moves through its phases.
+
+Each job keeps `total_found`, `total_created`, `total_updated`, `total_skipped`, `total_deleted` and `total_failed`. A job ends `complete`, or `failed` when the sync stopped or some files failed. List recent jobs with `GET /v1/connectors/s3/sync-jobs`, filtered by `collection` or `source_id`.
+
+## Schedules
+
+The leader process checks every minute for sources whose `next_sync_at` has passed and starts a scheduled sync. After each sync, `next_sync_at` moves forward by `sync_interval_hours`. A sync that stops reporting progress for 30 minutes is marked failed so the source can sync again.
+
+## Webhooks
+
+Syncs send `connector.sync.started`, then `connector.sync.completed` or `connector.sync.failed`, with the job's counts. See [Webhooks](/docs/concepts/webhooks).
+
+## Remove a source
+
+Deleting a source deletes every document it synced, with their chunks and staged files, and keeps the collection.
+
+## Tenants
+
+In a collection split by tenant, put the tenant in the source's `metadata` under the collection's tenant field, such as `{"tenant_id": "acme"}`. bigRAG writes it into every document the source syncs. See [Tenants](/docs/concepts/tenants#connectors-and-tenants).

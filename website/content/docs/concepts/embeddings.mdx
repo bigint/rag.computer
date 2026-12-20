@@ -1,181 +1,109 @@
 ---
 title: Embeddings
-description: Supported embedding providers and models for Turbopuffer-backed retrieval.
+description: The embedding providers bigRAG supports, presets, instance defaults, caching and rate limits.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Tabs, Tab } from "fumadocs-ui/components/tabs";
-
-bigRAG supports four provider families. Each collection picks one at creation time and stores its own copy of the config, so different collections on the same instance can use different models.
+Each collection embeds with one model, chosen when the collection is created. Different collections on the same instance can use different providers and models. bigRAG calls the provider's HTTP API directly; queries are embedded with the same model as the chunks they search.
 
 ## Providers
 
-| Provider | Description |
-|----------|-------------|
-| `openai` | The OpenAI API |
-| `cohere` | The Cohere Embed API |
-| `voyage` | The Voyage AI Embed API (general-purpose, code, finance, and legal models) |
-| `openai_compatible` | Any HTTP endpoint that implements the OpenAI `/embeddings` shape — Ollama, vLLM, TEI / HuggingFace Text Embedding Inference, Infinity, LiteLLM, Azure OpenAI, Bedrock via LiteLLM, self-hosted models, and more |
+| Provider | API | Base URL |
+| --- | --- | --- |
+| `openai` | OpenAI `/embeddings` | `https://api.openai.com/v1`, or your own, such as an Azure OpenAI or gateway URL |
+| `openai_compatible` | Any server with the OpenAI `/embeddings` shape: Ollama, vLLM, Hugging Face TEI, Infinity, LiteLLM and others | Required |
+| `cohere` | Cohere `/v2/embed` | `https://api.cohere.com` |
+| `voyage` | Voyage AI `/embeddings` | `https://api.voyageai.com/v1` |
 
-## Managed models
+Cohere and Voyage are told whether they embed a document or a query, which improves retrieval with their models.
 
-| Provider | Model | Dimensions | Notes |
-|----------|-------|------------|-------|
-| **OpenAI** | `text-embedding-3-small` | 1536 | Default |
-| **OpenAI** | `text-embedding-3-large` | 3072 | Best OpenAI quality |
-| **OpenAI** | `text-embedding-ada-002` | 1536 | Legacy |
-| **Cohere** | `embed-english-v3.0` | 1024 | English-optimized |
-| **Cohere** | `embed-multilingual-v3.0` | 1024 | 100+ languages |
-| **Cohere** | `embed-english-light-v3.0` | 384 | Cheap, lightweight |
-| **Cohere** | `embed-multilingual-light-v3.0` | 384 | Cheap, multilingual |
-| **Voyage** | `voyage-3-large` | 1024 | Voyage flagship general-purpose |
-| **Voyage** | `voyage-3.5` | 1024 | Voyage default general-purpose |
-| **Voyage** | `voyage-3.5-lite` | 1024 | Cheap, general-purpose |
-| **Voyage** | `voyage-code-3` | 1024 | Code-tuned |
-| **Voyage** | `voyage-finance-2` | 1024 | Finance-domain |
-| **Voyage** | `voyage-law-2` | 1024 | Legal-domain |
+## Known models
 
-```bash
-curl http://localhost:4000/v1/embeddings/models \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
-```
+bigRAG knows these models and their default sizes. `GET /v1/embeddings/models` lists them.
 
-## Configuring a collection
+| Provider | Model | Dimensions |
+| --- | --- | --- |
+| OpenAI | `text-embedding-3-small` | 1536 |
+| OpenAI | `text-embedding-3-large` | 3072 |
+| OpenAI | `text-embedding-ada-002` | 1536 |
+| Cohere | `embed-v4.0` | 1536 (256 to 1536) |
+| Cohere | `embed-english-v3.0` | 1024 |
+| Cohere | `embed-multilingual-v3.0` | 1024 |
+| Cohere | `embed-english-light-v3.0` | 384 |
+| Cohere | `embed-multilingual-light-v3.0` | 384 |
+| Voyage | `voyage-4-large`, `voyage-4`, `voyage-4-lite` | 1024 |
+| Voyage | `voyage-3-large`, `voyage-3.5`, `voyage-3.5-lite` | 1024 |
+| Voyage | `voyage-code-3`, `voyage-finance-2`, `voyage-law-2` | 1024 |
 
-<Tabs items={["OpenAI", "Cohere", "Voyage", "Ollama (openai_compatible)", "vLLM / TEI / LiteLLM"]}>
-<Tab value="OpenAI">
+Other model names work too: set `dimension` to the model's output size. For OpenAI `text-embedding-3-*`, Cohere `embed-v4*` and Voyage `voyage-4*` and `voyage-3.5*`, bigRAG asks the provider for the collection's dimension, so you can pick a smaller size than the default. Every vector the provider returns must have exactly the collection's dimension; one that doesn't fails the request.
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "openai_collection",
-    "embedding_provider": "openai",
-    "embedding_model": "text-embedding-3-small",
-    "embedding_api_key": "sk-...",
-    "dimension": 1536
-  }'
-```
+Text longer than a model's input limit is cut to fit before it's sent, at about four characters per token, and a warning is logged.
 
-</Tab>
-<Tab value="Cohere">
+## Presets
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "cohere_collection",
-    "embedding_provider": "cohere",
-    "embedding_model": "embed-english-v3.0",
-    "embedding_api_key": "co-...",
-    "dimension": 1024
-  }'
-```
+A preset is a saved provider, model, key, base URL and dimension with a name. Create presets under **Models** in the admin UI or with the [Embedding presets API](/docs/api-reference/embedding-presets), then create collections with `embedding_preset_id`. Collections created from a preset read its key and base URL at use, so rotating the key in the preset rotates it everywhere.
 
-</Tab>
-<Tab value="Voyage">
+- `POST /v1/admin/embedding-presets/test` checks a provider, model and key before you save them; `POST /v1/admin/embedding-presets/{id}/test` checks a saved preset.
+- A preset's dimension can't change while a collection uses it (`409`).
+- A preset can't be deleted while a collection uses it (`409`). Move the collections to another preset first.
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "voyage_collection",
-    "embedding_provider": "voyage",
-    "embedding_model": "voyage-3.5",
-    "embedding_api_key": "pa-...",
-    "dimension": 1024
-  }'
-```
+## Instance defaults
 
-`voyage-3-large`, `voyage-3.5`, `voyage-3.5-lite`, and `voyage-code-3` accept Matryoshka dimensions (256, 512, 1024, 2048). Pass `dimension` accordingly. `voyage-finance-2` and `voyage-law-2` are fixed at 1024.
+A collection created without a preset or an explicit model uses the instance defaults under **Settings → Search**:
 
-</Tab>
-<Tab value="Ollama (openai_compatible)">
+| Setting | Default |
+| --- | --- |
+| `embedding_provider` | `openai` |
+| `embedding_model` | `text-embedding-3-small` |
+| `embedding_dimension` | `1536` |
+| `embedding_base_url` | none |
+| `embedding_api_key` | none |
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "local_collection",
-    "embedding_provider": "openai_compatible",
-    "embedding_model": "nomic-embed-text",
-    "embedding_base_url": "http://ollama.internal:11434/v1",
-    "embedding_api_key": "ollama",
-    "dimension": 768
-  }'
-```
+`BIGRAG_EMBEDDING_API_KEY` sets the default key when nothing is saved in settings. A collection with no key of its own also falls back to `embedding_api_key` when it embeds.
 
-</Tab>
-<Tab value="vLLM / TEI / LiteLLM">
+## Keys at rest
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "vllm_collection",
-    "embedding_provider": "openai_compatible",
-    "embedding_model": "BAAI/bge-large-en-v1.5",
-    "embedding_base_url": "http://vllm.internal:8000/v1",
-    "embedding_api_key": "dummy",
-    "dimension": 1024
-  }'
-```
+Provider keys in collections, presets and settings are sealed with AES-256-GCM under `BIGRAG_SECRETS_KEY` before they're stored, and never returned by the API: responses say `has_api_key` instead. See [Encryption](/docs/deployment/encryption).
 
-</Tab>
-</Tabs>
+## Caches
 
-`embedding_api_key` is always required — for self-hosted gateways that don't authenticate, pass any non-empty string.
+### Chunk embedding cache
 
-### OpenAI-compatible endpoints in practice
+With `embedding_cache_mode` set to `encrypted` (the default), every vector bigRAG gets from a provider is kept in the `embedding_cache` table, sealed like the keys. The cache is keyed by provider, model, dimension, base URL and a SHA-256 of the text. Reprocessing a document, or uploading the same paragraphs in another document, reuses cached vectors instead of paying for them again.
 
-Any gateway that speaks the OpenAI `/embeddings` shape works:
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `embedding_cache_mode` | `encrypted` | `disabled` stops reading and writing the cache. |
+| `embedding_cache_retention_days` | 30 | Rows unused for this long are purged. `0` keeps them. |
+| `embedding_cache_max_rows` | 0 | Keep at most this many rows, evicting the least recently used. `0` is unlimited. |
 
-| Tool | Typical `embedding_base_url` |
-|------|------------------------------|
-| Ollama | `http://ollama:11434/v1` |
-| vLLM | `http://vllm:8000/v1` |
-| TEI (HuggingFace) | `http://tei:80/v1` |
-| Infinity | `http://infinity:7997/v1` |
-| LiteLLM proxy | `http://litellm:4000/v1` |
-| Azure OpenAI (via LiteLLM) | `http://litellm:4000/v1` |
-| Bedrock (via LiteLLM) | `http://litellm:4000/v1` |
+The leader purges the cache by age and size. `POST /v1/admin/settings/embedding-cache/purge` empties it now.
 
-## How embedding works
+### Query embedding cache
 
-1. Text extraction (via Docling) splits the document into pages and paragraphs.
-2. The chunker produces chunks according to the collection's `chunk_size`, `chunk_overlap`, and `chunk_strategy`.
-3. Each chunk's SHA-256 content hash is looked up in the persistent `embedding_cache`. Hits are reused; misses are sent to the provider.
-4. New vectors are batched at `BIGRAG_INGESTION_BATCH_SIZE` and written to the collection's Turbopuffer namespace.
-5. Queries embed the same way, with short-lived Redis caching for repeated query embeddings.
+Each process keeps the most recent 2048 query embeddings in memory for `query_embedding_cache_ttl` seconds (300). Repeating a query within that time skips the provider. Set the TTL to `0` to turn it off. The response's `timings.cache_hit` says whether the query embedding came from a cache.
 
-The cache key is `(content_hash, provider, model, dimension)`. A new collection using a different model starts cold for that model while previous cache entries remain available to collections still using the old model.
+A query with `"skip_cache": true` skips both caches and embeds the query again.
 
-Persistent embedding-cache rows are encrypted by default with `BIGRAG_MASTER_KEY`. Set `embedding_cache_mode` to `disabled` in `/settings` to prefer provider cost over storing reusable vectors. The default retention window is 30 days after last use; admins can purge the cache from the Security settings tab.
+## Rate limits
 
-Redis query caches are also encrypted when `BIGRAG_MASTER_KEY` is configured. The default query embedding TTL is 300 seconds; set `query_embedding_cache_ttl` to `0` to disable it.
+bigRAG limits how many embedding requests it has in flight to each endpoint, counted per provider, model, base URL and key, and adapts the limit to the provider:
 
-## Concurrency & throughput
+- The limit starts at `embedding_concurrency` (8).
+- Each `429` halves it, at most once a second, and pauses requests for as long as the provider asks in `Retry-After` or its error message, up to 60 seconds.
+- Each success raises it a little, back up to `embedding_concurrency`.
 
-Embedding requests are guarded by a Redis-backed adaptive limiter with `embedding_concurrency` as its ceiling (`BIGRAG_EMBEDDING_CONCURRENCY`, default 8):
+The limiter lives in each process. With several processes, the provider sees up to `embedding_concurrency` requests from each.
 
-- Raise it for high-QPS providers.
-- Lower it if your embedding provider throttles requests.
+Ingestion retries a batch up to 60 times on rate limits and 3 times on timeouts and server errors. A query retries twice on rate limits and once on other transient errors, then answers `502` with `"code": "upstream_error"`.
 
-When a provider returns a rate limit with `Retry-After`, `retry-after-ms`, or a message such as `Please try again in 37ms`, ingestion records a short Redis cooldown for that provider/model, waits for the hint, and retries the same batch without consuming the generic transient retry budget. Repeated rate limits are capped per batch, so sustained TPM pressure should be handled by lowering concurrency or batch size.
+## Outbound URL policy
 
-Changing `embedding_concurrency` in `/settings` resets the local and Redis limiter state so workers use the new ceiling immediately.
+Base URLs for embedding and chat are checked before bigRAG connects. By default a base URL must use HTTPS and resolve to a public address. These settings, under **Settings → Security**, relax that:
 
-Token counting uses `tiktoken` where the provider ships a tokenizer and falls back to a 4-character-per-token heuristic otherwise.
+| Setting | What it allows |
+| --- | --- |
+| `allowed_embedding_base_urls` | These exact base URLs, even on a private network or over plain HTTP. |
+| `allow_private_embedding_base_urls` | Any embedding base URL on a private network, over HTTP or HTTPS. |
+| `allowed_chat_base_urls`, `allow_private_chat_base_urls` | The same for chat. |
 
-## Reranking
-
-Reranking is a separate concern: enable `reranking_enabled` on a collection to add a Cohere cross-encoder pass after retrieval. It's configured independently (different key, different model) because it often makes sense to embed with a cheap local model and rerank with a strong managed one.
-
-<Callout type="warn">
-The embedding provider, model, dimension, and `embedding_base_url` **cannot** be changed after a collection is created — chunk vectors are only meaningful under the model that produced them. If you need to switch models, create a new collection and re-ingest or migrate the source documents into it.
-</Callout>
+To use a model server on the same machine or network, such as Ollama at `http://ollama:11434/v1`, add its base URL to `allowed_embedding_base_urls`. Plain HTTP is never allowed to a public address.

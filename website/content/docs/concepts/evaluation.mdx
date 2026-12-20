@@ -1,0 +1,75 @@
+---
+title: Evaluation
+description: Measure retrieval quality against a golden set of queries with recall@k, MRR and nDCG.
+---
+
+Evaluation runs a set of queries against a collection and scores the results against the documents you expected. Use it to compare search modes, chunking settings or embedding models before you change them for real. Run it under **Evaluations** in the admin UI, or with [`POST /v1/evaluation`](/docs/api-reference/evaluation).
+
+## The golden set
+
+A golden set is a list of cases. Each case is a query and the IDs of the documents that should answer it:
+
+```json
+{
+  "collection": "docs",
+  "search_mode": "hybrid",
+  "top_k": 10,
+  "cases": [
+    { "query": "How many vacation days do new hires get?", "relevant_ids": ["019a2c..."] },
+    { "query": "Who approves travel over $5,000?", "relevant_ids": ["019a2d...", "019a2e..."], "top_k": 5 }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `collection` | The collection to search. |
+| `cases` | 1 to 500 cases. Each needs a `query` and at least one ID in `relevant_ids`. |
+| `top_k` | Results per query, 1 to 100. Defaults to 10. A case's own `top_k` wins. |
+| `search_mode` | `semantic` (the default), `keyword` or `hybrid`. |
+| `filters` | Filters for every case. A case's own `filters` replace them. |
+
+`relevant_ids` are document IDs. Each result counts as the document it came from, so several chunks of one document match the same ID. Raw vectors with no document count by their vector ID.
+
+The key needs the `query:read` scope. A pinned key can only evaluate its own collection, and tenant keys are limited to their tenant as in search.
+
+## Metrics
+
+For each case, with the result list cut at `top_k`:
+
+| Metric | Meaning |
+| --- | --- |
+| `recall_at_k` | The share of relevant documents found in the results. |
+| `reciprocal_rank` | 1 divided by the rank of the first relevant result, or 0 if none is found. |
+| `ndcg_at_k` | Discounted cumulative gain of the relevant results, divided by the best possible. Rewards relevant results near the top. |
+
+The response averages them over every case as `recall_at_k_avg`, `mrr` and `ndcg_at_k_avg`, rounded to four places, and lists each case under `per_case` with the IDs it hit and expected.
+
+```json
+{
+  "collection": "docs",
+  "total_cases": 2,
+  "recall_at_k_avg": 0.75,
+  "mrr": 0.6667,
+  "ndcg_at_k_avg": 0.7012,
+  "per_case": [
+    {
+      "query": "How many vacation days do new hires get?",
+      "hit_ids": ["019a2c...", "019a31..."],
+      "expected_ids": ["019a2c..."],
+      "recall_at_k": 1,
+      "reciprocal_rank": 1,
+      "ndcg_at_k": 1
+    }
+  ]
+}
+```
+
+## Tips
+
+- Start with 20 to 50 real questions from your users, and the documents a person would cite.
+- Run the same set in each search mode. Hybrid often wins on questions with names, codes and numbers.
+- Keep the set in version control and run it after you change chunking or the embedding model. A new embedding model needs a new collection, so evaluate it beside the old one.
+- Not sure what to ask? [Question suggestions](/docs/concepts/chat#question-suggestions) can draft some from your documents.
+
+Evaluation runs are recorded in the [access log](/docs/concepts/security#access-log) as `evaluation.run`, with query hashes but not the queries.

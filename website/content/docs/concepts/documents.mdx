@@ -1,182 +1,191 @@
 ---
 title: Documents
-description: How bigRAG ingests, parses, chunks, embeds, and stores documents in Turbopuffer.
+description: How documents get into a collection, the formats bigRAG reads, and how ingestion reports progress, retries and fails.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+A document is one uploaded file. bigRAG stages it, converts it to text, splits the text into chunks, embeds them and writes them to the collection's chunk table. Ingestion runs in the background: an upload returns as soon as the file is staged, with the document `pending`.
 
-Documents are files uploaded to a collection. Once uploaded they are automatically parsed, chunked, embedded, and written to the collection's Turbopuffer namespace for semantic, keyword, and hybrid search.
+## Ways in
 
-## Supported Formats
+| Path | Use it for |
+| --- | --- |
+| `POST /v1/collections/{name}/documents` | One file, as multipart field `file`. |
+| `POST /v1/collections/{name}/documents/batch/upload` | Up to 100 files in one request, as multipart field `files`. |
+| Upload sessions | Thousands of files, one request each, resumable. |
+| [Connectors](/docs/concepts/connectors) | Mirror an S3 or R2 prefix, on demand or on a schedule. |
+| [Raw vectors](/docs/concepts/search#raw-vectors) | Vectors you embedded yourself. They skip ingestion. |
 
-bigRAG extracts embedded text from PDFs directly and uses [Docling](https://github.com/DS4SD/docling) for other rich document parsing:
-
-| Format | Extensions | Notes |
-|--------|------------|-------|
-| PDF | `.pdf` | Fast embedded-text extraction; scanned-PDF OCR enabled by default |
-| Microsoft Word | `.docx` | Full layout support |
-| Microsoft PowerPoint | `.pptx` | Slide content extraction |
-| Microsoft Excel | `.xlsx` | Table data extraction |
-| HTML | `.html`, `.htm` | Web page content |
-| Markdown | `.md` | Native support |
-| Plain Text | `.txt` | Direct ingestion |
-| CSV / TSV | `.csv`, `.tsv` | Tabular data |
-| XML | `.xml` | Structured data |
-| JSON | `.json` | Structured data |
-| Images | `.png`, `.jpg`, `.jpeg`, `.tiff`, `.bmp`, `.gif` | OCR text extraction |
-
-## Ingestion Methods
-
-| Method | Best for |
-|--------|----------|
-| Single upload | One interactive file |
-| Batch upload | Small API batches of up to 100 files |
-| Upload session | Large local folder/file imports up to the configured session limits |
-| Connector sync | Object-storage files mirrored from an S3-compatible bucket prefix |
-
-Upload sessions accept one file per request under a durable session ID. The admin UI uses this path for local files and folders to keep browser memory bounded, retry individual failures, and restore progress after navigation.
-
-## Ingestion Pipeline
-
-Every document goes through the same pipeline regardless of ingestion method:
-
-1. **Store** — file saved to the local upload directory
-2. **Queue** — document sent to the Dramatiq Redis broker with status `pending`
-3. **Parse** — worker extracts text directly for text PDFs, or parses richer formats with Docling
-4. **Elements** — multimodal collections store document elements: headings, tables, equations, images, page bounds, captions, and nearby context
-5. **Chunk** — extracted text split into chunks based on the collection's `chunk_size` and `chunk_overlap`
-6. **Embed** — each chunk embedded using the collection's configured model
-7. **Store** — embeddings, chunk text, and metadata batch-inserted into Turbopuffer
-8. **Ready** — document status updated to `ready` with the chunk count
-
-Workers renew processing leases while a document is active. Transient failures are rescheduled as delayed Dramatiq messages; exhausted jobs are marked `failed` and retained in the dead-letter list.
-
-When `multimodal_enrichment_enabled` is set on the collection, a follow-up worker job generates summaries for image, table, and equation elements. This enrichment is asynchronous and does not block the document from becoming searchable.
-
-## Processing Status
-
-| Status | Description |
-|--------|-------------|
-| `pending` | Queued, waiting for a worker |
-| `processing` | Being parsed, chunked, and embedded |
-| `ready` | Successfully processed, searchable |
-| `failed` | Processing failed (see `error_message`) |
-
-Filter documents by status:
+Uploads need the `document:upload` scope.
 
 ```bash
-curl "http://localhost:4000/v1/collections/research/documents?status=failed" \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
+curl -X POST http://localhost:4000/v1/collections/handbook/documents \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" \
+  -F "file=@pto-policy.pdf" \
+  -F 'metadata={"department": "hr", "year": 2025}'
 ```
 
-## Chunking Strategy
+The answer is `201` with the document. `metadata` is an optional JSON object sent as a form field. It must match the collection's [metadata schema](/docs/concepts/collections#metadata-schema), if it has one. A batch upload applies the same `metadata` to every file.
 
-Chunking splits document text into overlapping segments for embedding and retrieval.
+### Duplicates
 
-| Setting | Default | Range | Description |
-|---------|---------|-------|-------------|
-| `chunk_size` | 512 | 64–10,000 | Maximum characters per chunk |
-| `chunk_overlap` | 50 | 0–5,000 | Overlap characters between adjacent chunks |
+Every upload is hashed. If the collection already has a document with the same content, bigRAG returns that document with `deduped: true` instead of making a new one. In a collection with a [tenant field](/docs/concepts/tenants), only documents of the same tenant count. To ingest the same file again, [reprocess](#reprocess) the existing document.
 
-- **Smaller chunks** (256–512) — better for precise answers and factual retrieval
-- **Larger chunks** (1,000–2,000) — more context per result
-- **Overlap** — ensures important content at chunk boundaries is not lost
+### Upload sessions
 
-## API-Client Status Polling
+For large imports, open a session, send each file on its own, then close it:
 
-Poll the document record to monitor processing:
+1. `POST /v1/collections/{name}/upload-sessions` with `total_files`, `total_bytes` and optional `metadata` for every file.
+2. `POST /v1/collections/{name}/upload-sessions/{id}/files` once per file, with multipart fields `file` and `client_item_id`. Sending the same `client_item_id` again is safe: a retry after a dropped connection doesn't make a second document.
+3. `POST /v1/collections/{name}/upload-sessions/{id}/complete` when every file is sent, or `/cancel` to stop.
 
-```javascript
-let document = await client.documents.get("research", "DOC_ID");
+`GET /v1/collections/{name}/upload-sessions/{id}` reports counts (`uploaded_files`, `queued_files`, `processing_files`, `completed_files`, `failed_files`, `canceled_files`) and the most recent items. Sessions are limited by `max_upload_session_files` (10000) and `max_upload_session_size_mb` (102400).
 
-while (document.status === "pending" || document.status === "processing") {
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-  document = await client.documents.get("research", document.id);
-  console.log(`${document.progress?.message ?? document.status}`);
+### Size limits
+
+| Setting | Default | Limits |
+| --- | --- | --- |
+| `max_upload_size_mb` | 64 | One file. |
+| `max_batch_upload_size_mb` | 128 | All files of one batch upload. |
+| `max_upload_session_size_mb` | 102400 | All files of one upload session. |
+
+A file over a limit is `413`. Change the limits under **Settings → Ingestion**. Converted text is limited to 50 million characters per document.
+
+## Formats
+
+| Extension | Read by |
+| --- | --- |
+| `.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.xml` | bigRAG, directly, as UTF-8 text. |
+| `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.html`, `.htm` | docling-serve. |
+| `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tiff` | docling-serve, with OCR. |
+
+Anything else is refused with `400` at upload. bigRAG also checks that the content matches the extension: a PDF must start like a PDF, and a `.docx` must be a valid Office archive.
+
+docling-serve returns Markdown, which is the text bigRAG chunks. A PDF is converted without OCR first; if that yields no text and `conversion_ocr_enabled` is on (the default), it's converted again with OCR. Images always use OCR. A conversion that takes longer than `conversion_timeout` (300 seconds) fails.
+
+## Status
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> pending: upload
+  pending --> processing: a worker claims it
+  processing --> ready
+  processing --> pending: retry
+  processing --> failed
+  pending --> failed: cancel
+  processing --> failed: cancel
+  ready --> pending: reprocess
+  failed --> pending: reprocess
+```
+
+| Status | What it means |
+| --- | --- |
+| `pending` | Waiting for a worker, or waiting to retry. |
+| `processing` | A worker has it. |
+| `ready` | Its chunks are searchable. |
+| `failed` | It ran out of attempts, hit an error that retrying can't fix, or was canceled. `error_message` says why. |
+
+A `ready` document with `error_message` set, such as `Partial: 180/200 chunks embedded`, is searchable but incomplete.
+
+## Progress
+
+While a document is ingested, its `progress` object says what is happening:
+
+```json
+{
+  "document_id": "0193f0c8-…",
+  "collection_name": "handbook",
+  "step": "embedding",
+  "status": "processing",
+  "message": "Batch 3/8 — 1536 vectors",
+  "progress": 0.62,
+  "detail": { "batch": 3, "total_batches": 8, "inserted": 1536, "embed_time": 1.84 }
 }
 ```
 
-The document response includes:
+`progress` goes from 0 to 1. The steps, in order:
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `status` | string | Current status (`pending`, `processing`, `ready`, `failed`) |
-| `chunk_count` | integer | Number of chunks currently stored for the document |
-| `multimodal_element_count` | integer | Number of stored document elements for multimodal collections |
-| `progress.step` | string | Current ingestion step (`queued`, `ocr`, `embedding`, `complete`, etc.) |
-| `progress.message` | string | Latest human-readable progress update |
-| `progress.progress` | float | Completed fraction from `0` to `1` |
-| `progress.detail` | object | Step-specific counters such as page ranges or batch numbers |
-| `error_message` | string | Failure detail when status is `failed` |
-| `updated_at` | string | Timestamp for the latest document update |
+| Step | `progress` | What happens |
+| --- | --- | --- |
+| `queued` | 0 | Waiting for a worker, or starting. `detail` has `attempt` and `max_attempts`. |
+| `processing` | 0.05 | A worker took it. |
+| `model_loaded` | 0.10 | The collection's embedding model is resolved. |
+| `converting` | 0.15 | The file is being read or sent to docling-serve. |
+| `converted` | 0.35 | Conversion finished. `detail.method` is `native` or `docling`. |
+| `text_extracted` | 0.40 | `detail.chars` is the text length. |
+| `chunked` | 0.45 | `detail.chunks` is the number of chunks. |
+| `embedding` | 0.45 to 0.90 | One update per batch embedded and written. |
+| `complete` | 1 | Ready. |
+| `retrying` | 0 | An attempt failed; `detail` has the `error`, the `attempt` and the `delay` in seconds. |
+| `failed` | 0 | No more attempts. |
+| `cancelled` | 0 | Canceled by a request. |
 
-## Document Elements
+The admin UI follows progress live over `/live`. Over the API, poll `GET /v1/collections/{name}/documents/{id}`, or `POST /v1/collections/{name}/documents/batch/status` with up to 100 `document_ids`.
 
-For collections created or updated with `multimodal_enabled: true`:
+## Retries and failures
 
-```bash
-curl "http://localhost:4000/v1/collections/research/documents/DOC_ID/elements" \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
+A document gets three attempts. After a failed attempt, its chunks are removed and it waits about 2 seconds, then 4, plus some jitter, before the next one. Errors that retrying can't fix fail at once: an unsupported or mismatched file, a file with no extractable text, a conversion timeout, text over the size limit, or a document that yields no chunks.
+
+A worker holds a 30-minute lease on the document it's working on and renews it every minute. If the worker dies, the lease runs out and the leader puts the document back in the queue. A document whose worker stopped responding three times fails with `Ingestion stopped responding.`
+
+Chunks are embedded with the collection's provider, with retries on rate limits and timeouts. See [Embeddings](/docs/concepts/embeddings#rate-limits).
+
+## Queue limit
+
+Uploads are refused while the number of `pending` and `processing` documents across the instance would go over `queue_max_depth` (10000). The answer is `503` with `"code": "queue_full"` and a `Retry-After` header. Wait and try again.
+
+## Cancel
+
+`POST /v1/collections/{name}/documents/{id}/cancel` stops a `pending` or `processing` document. It becomes `failed` with `error_message: "Canceled."`, and its chunks are removed. A document in any other status is `409`. Cancel needs `document:delete`.
+
+## Reprocess
+
+`POST /v1/collections/{name}/documents/{id}/reprocess` removes a document's chunks and queues it again with fresh attempts, using the collection's current settings. `POST …/documents/batch/reprocess` does the same for up to 100 `document_ids`, and reports each one it couldn't queue.
+
+Reprocessing reads the staged file, and bigRAG deletes the staged file once a document is `ready` or `failed`. So reprocessing a finished document usually answers `409` with `The original file is no longer stored; upload it again.` Delete the document and upload the file again instead. A document that is still `processing` is also `409`; a `pending` one is returned as it is.
+
+## Delete
+
+`DELETE /v1/collections/{name}/documents/{id}` deletes the document, its chunks and its elements at once. `POST …/documents/batch/delete` deletes up to 100. Deleting a document that is being processed is safe: the worker notices the row is gone and drops the job.
+
+## Metadata on chunks
+
+Each chunk's metadata is the document's metadata plus the chunk's own fields:
+
+| Field | What it is |
+| --- | --- |
+| `char_start`, `char_end` | Where the chunk sits in the document text. |
+| `page_no` | The page of the first element the chunk covers, in multimodal collections. |
+| `multimodal_elements`, `content_kinds` | The elements the chunk covers, in multimodal collections. |
+
+When a document metadata field has the same name as one of these, the chunk's own field wins. Because document metadata is on every chunk, [query filters](/docs/concepts/search#filters) and tenant filters on document metadata match:
+
+```json
+{ "query": "parental leave", "filters": { "department": "hr", "year": { "$gte": 2024 } } }
 ```
 
-Each element includes `kind`, extracted `text`, optional `summary`, `caption`, `page_no`, `bbox`, character offsets, nearby context, enrichment status, and source metadata. `asset_path` remains `null` because bigRAG does not retain multimodal binary assets after ingestion staging is cleaned up. Existing text-only retrieval still works; element records add provenance for query and chat clients that want richer context.
-
-## Batch Operations
-
-Upload, check status, or delete multiple documents in a single request:
-
-```bash
-# Batch upload (up to 100 files)
-curl -X POST http://localhost:4000/v1/collections/docs/documents/batch/upload \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "files=@paper1.pdf" \
-  -F "files=@paper2.pdf" \
-  -F 'metadata={"source": "batch-import"}'
-
-# Batch status check
-curl -X POST http://localhost:4000/v1/collections/docs/documents/batch/status \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"document_ids": ["doc-id-1", "doc-id-2"]}'
-
-# Batch get full document metadata
-curl -X POST http://localhost:4000/v1/collections/docs/documents/batch/get \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"document_ids": ["doc-id-1", "doc-id-2"]}'
-
-# Batch delete
-curl -X POST http://localhost:4000/v1/collections/docs/documents/batch/delete \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"document_ids": ["doc-id-1", "doc-id-2"]}'
-```
-
-<Callout type="info">
-Batch upload, status, and get support up to 100 items per request. Batch delete accepts larger document ID lists and processes them in internal chunks. API clients can poll batch status after upload to read each document's latest progress snapshot until every document is ready or failed. Partial success is supported for batch delete — failed items are reported in the `errors` array.
+<Callout title="Changed from the Python version">
+The Python version kept document metadata on the document only, so filters on it silently matched nothing. Documents ingested by the Go version carry their metadata on every chunk.
 </Callout>
 
-## Large Upload Sessions
+In query results, `page_no`, `char_start`, `char_end` and `multimodal_elements` are returned as their own fields and left out of `metadata`.
 
-Use upload sessions for local imports that are too large for one multipart request:
+## Read a document back
 
-```bash
-curl -X POST http://localhost:4000/v1/collections/docs/upload-sessions \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"total_files": 10000, "total_bytes": 2147483648, "metadata": {"source": "folder"}}'
+| Endpoint | Returns |
+| --- | --- |
+| `GET /v1/collections/{name}/documents` | Documents in a collection. Filter with `status` and `q` (filename), sort with `sort` and `order`, page with `limit`, `offset` or `cursor`. |
+| `GET /v1/collections/{name}/documents/{id}` | One document, with `progress`. |
+| `GET /v1/collections/{name}/documents/{id}/chunks` | Its chunks in order. |
+| `GET /v1/collections/{name}/documents/{id}/elements` | Its multimodal elements. |
+| `POST /v1/collections/{name}/documents/batch/get` | Up to 100 documents by ID. |
+| `GET /v1/documents` | Documents across every collection, with `collection_name`. Filter with `collection`. |
+| `GET /v1/documents/{id}`, `GET /v1/documents/{id}/chunks` | A document and its chunks without naming the collection. |
 
-curl -X POST http://localhost:4000/v1/collections/docs/upload-sessions/SESSION_ID/files \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "client_item_id=000001" \
-  -F "file=@paper.pdf"
+## Multimodal collections
 
-curl -X POST http://localhost:4000/v1/collections/docs/upload-sessions/SESSION_ID/complete \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
-```
+With `multimodal_enabled`, bigRAG keeps the structure docling-serve finds: tables, pictures, equations, headings and text blocks, with their page and position. They're stored as elements of the document, and each chunk lists the elements it covers. A query with `"multimodal": true` returns them on each result as `multimodal_elements`.
 
-`GET /v1/collections/{collection}/upload-sessions/{session_id}` returns aggregate progress and recent failures. The old batch upload endpoint remains useful for small API imports; upload sessions are the scalable path for thousands of browser-selected files.
+With `multimodal_enrichment_enabled` as well, images, tables and equations are summarized by a chat model after the document is ready, and the summary is stored on the element. Enrichment runs in the background and doesn't hold up ingestion. It uses OpenAI: the collection's embedding key when the collection embeds with OpenAI, otherwise the instance chat key when the chat provider is `openai`, with the instance's `chat_model`. Without either key, elements fail enrichment with `Multimodal enrichment needs an OpenAI API key.` Each element gets four attempts.
 
-## Re-ingestion
-
-bigRAG deletes staged originals once ingestion reaches a terminal state. To parse or embed the same source again, upload the file again or resync the connector source.
+See the [Documents API](/docs/api-reference/documents) for every endpoint.

@@ -1,169 +1,148 @@
 ---
 title: Collections
-description: Collections group documents, embedding settings, and one Turbopuffer namespace.
+description: A collection holds documents and their chunks, with one embedding model, one chunking setup and its own vector table.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+A collection is a set of documents searched together. It fixes the embedding model and vector size, the way documents are split into chunks, and the defaults for queries. Each collection keeps its chunks in its own Postgres table, so writes, deletes and searches never touch another collection's data.
 
-A **collection** is a logical grouping of documents that share the same embedding configuration and Turbopuffer namespace. The namespace holds dense vectors, chunk text, payload metadata, and full-text search indexes for that collection.
-
-## What is a Collection?
-
-When you create a collection, you define:
-
-- **Embedding provider and model** — how documents will be embedded (e.g., OpenAI `text-embedding-3-small`)
-- **Chunk size and overlap** — how documents are split into searchable segments
-- **Default query settings** — `top_k`, `min_score`, and `search_mode` defaults
-- **Turbopuffer namespace** — the backend search object used for writes, deletes, exports, filters, and retrieval
-- **Multimodal element handling** — whether ingestion stores headings, tables, equations, images, page bounds, and optional LLM summaries
-
-All documents within a collection use the same embedding model, ensuring consistent vector dimensions for search.
-
-## Creating a Collection
+## Create a collection
 
 ```bash
 curl -X POST http://localhost:4000/v1/collections \
   -H "Authorization: Bearer $BIGRAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "research_papers",
-    "description": "Academic research papers",
-    "embedding_provider": "openai",
-    "embedding_model": "text-embedding-3-small",
-    "embedding_api_key": "sk-...",
-    "dimension": 1536,
-    "chunk_size": 512,
-    "chunk_overlap": 50
+    "name": "handbook",
+    "description": "Company handbook and policies",
+    "embedding_preset_id": "0193f0c4-…",
+    "chunk_size": 800,
+    "chunk_overlap": 100
   }'
 ```
 
-## Collection Properties
+The answer is `201` with the collection. Creating one needs the `collection:write` scope, and a key pinned to a collection can't create one.
 
-| Field | Type | Required | Default | Description |
-|-------|------|----------|---------|-------------|
-| `name` | string | yes | — | 1-128 chars, must match `[a-zA-Z][a-zA-Z0-9_]*` |
-| `description` | string | no | `""` | Human-readable description |
-| `embedding_provider` | string | no | Server default | `openai`, `openai_compatible`, `cohere`, or `voyage` |
-| `embedding_model` | string | no | Server default | Model name for the provider |
-| `embedding_api_key` | string | no | — | API key for the embedding provider; use any non-empty value for local OpenAI-compatible gateways without auth |
-| `embedding_base_url` | string | no | — | Required for `openai_compatible` providers |
-| `dimension` | integer | no | Server default | Embedding vector dimension |
-| `chunk_size` | integer | no | `512` | 64–10,000 characters per chunk |
-| `chunk_overlap` | integer | no | `50` | 0–5,000, must be less than `chunk_size` |
-| `default_top_k` | integer | no | `10` | Default number of results (1–200) |
-| `default_min_score` | float | no | `null` | Default minimum similarity score |
-| `default_search_mode` | string | no | `"semantic"` | `semantic`, `keyword`, or `hybrid` |
-| `reranking_enabled` | boolean | no | `false` | Enable reranking for this collection |
-| `reranking_model` | string | no | `"rerank-v3.5"` | Cohere reranking model |
-| `reranking_api_key` | string | no | `null` | Cohere API key |
-| `multimodal_enabled` | boolean | no | `false` | Store Docling/text-derived document elements separately from chunks |
-| `multimodal_enrichment_enabled` | boolean | no | `false` | Queue LLM summaries for image, table, and equation elements; requires `multimodal_enabled` |
-| `metadata` | object | no | `{}` | Arbitrary key-value pairs |
+### Names
 
-Collection creation validates the saved Turbopuffer connection and any existing namespace schema for the collection name. The namespace is created on the first document or vector write, and chunk text is stored with full-text search enabled so semantic, keyword, and hybrid retrieval use the same backend.
+A name starts with a letter, uses only letters, digits and underscores, and is at most 128 characters: `handbook`, `support_tickets_2025`. Names are unique; a taken name is `409`. The name is the collection's address in the API (`/v1/collections/handbook/…`) and can't be changed.
 
-<Callout type="warn">
-If the namespace already uses a different vector dimension, create a new collection name, delete or truncate the collection, or use a different Turbopuffer namespace prefix before switching embedding dimensions.
-</Callout>
+## Fields
 
-## Collection Stats
+| Field | Default | Can change | What it does |
+| --- | --- | --- | --- |
+| `name` | required | No | See [Names](#names). |
+| `description` | `""` | Yes | Free text. |
+| `embedding_preset_id` | none | No | Use a saved [embedding preset](/docs/concepts/embeddings#presets). |
+| `embedding_provider` | instance default | No | `openai`, `openai_compatible`, `cohere` or `voyage`. |
+| `embedding_model` | instance default | No | The model name. |
+| `embedding_api_key` | instance default | Yes | The provider key. Write-only: responses carry `has_api_key`. |
+| `embedding_base_url` | instance default | No | Required for `openai_compatible`. |
+| `dimension` | from the model | No | Vector size, from 1 to 4096. |
+| `chunk_size` | `512` | No | Target chunk length in characters, from 64 to 10000. |
+| `chunk_overlap` | `50` | No | Characters carried from one chunk into the next, from 0 to 5000 and less than `chunk_size`. |
+| `chunk_strategy` | `paragraph` | Yes | `paragraph` or `recursive`. |
+| `default_top_k` | `10` | Yes | Results per query when the query doesn't say, from 1 to 200. |
+| `default_min_score` | none | Yes | Drop results scoring below this when the query doesn't say. |
+| `default_search_mode` | `semantic` | Yes | `semantic`, `keyword` or `hybrid`. |
+| `reranking_enabled` | `false` | Yes | Rerank results with Cohere. |
+| `reranking_model` | `rerank-v3.5` | Yes | The Cohere rerank model. |
+| `reranking_api_key` | none | Yes | A Cohere key for reranking. Write-only: responses carry `has_reranking_api_key`. |
+| `multimodal_enabled` | `false` | Yes | Keep tables, pictures and other elements of converted documents. |
+| `multimodal_enrichment_enabled` | `false` | Yes | Summarize those elements with a chat model. Turns on `multimodal_enabled`. |
+| `tenant_field` | none | No | The metadata field that holds a tenant. See [Tenants](/docs/concepts/tenants). |
+| `metadata_schema` | none | Yes | A JSON Schema subset that document metadata must match. |
+| `metadata` | `{}` | Yes | Free-form metadata about the collection itself. |
 
-```bash
-curl http://localhost:4000/v1/collections/research_papers/stats \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
+Responses also carry `id`, `document_count`, `vector_index`, `has_metadata_schema`, `created_at` and `updated_at`.
+
+Change a collection with `PUT /v1/collections/{name}`, sending only the fields to change. Fields marked "No" are fixed at creation: to change the model, the vector size or the chunk size, create a new collection and upload the documents again. A new `chunk_strategy` applies to documents ingested after the change.
+
+## Embedding model
+
+A collection gets its model, key, base URL and dimension from, in order:
+
+1. the fields in the request;
+2. the preset named by `embedding_preset_id`;
+3. the instance defaults under **Settings → Search** (`embedding_provider`, `embedding_model`, `embedding_base_url`, `embedding_api_key`, `embedding_dimension`). `BIGRAG_EMBEDDING_API_KEY` seeds the default key.
+
+The dimension is the one in the request, then the preset's, then the known size of the chosen model (see [Embeddings](/docs/concepts/embeddings#known-models)), then the instance default. `openai_compatible` needs a base URL and an explicit dimension, since bigRAG can't know your model's size.
+
+bigRAG embeds a short test string with the resolved model and key before it creates the collection. If the provider refuses, the answer is `422` with a `code` such as `auth_failed` or `unreachable`, and nothing is created.
+
+A collection created from a preset follows the preset: changing the preset's key or base URL changes it for every collection using it. Setting `embedding_api_key` on such a collection copies the preset's provider and model into the collection and detaches it from the preset.
+
+## Dimensions and the vector index
+
+Vectors are stored as `halfvec`, 16-bit floats, which halves their size at little cost to retrieval quality. pgvector indexes `halfvec` with HNSW up to 4000 dimensions.
+
+| Dimension | `vector_index` | Search |
+| --- | --- | --- |
+| 1 to 4000 | `hnsw` | Approximate nearest neighbours on an HNSW index with cosine distance. Fast at any size. |
+| 4001 to 4096 | `exact` | Every row is compared. Exact, but slows down as the collection grows. |
+
+Most models are well under 4000. For a model above it, such as a 4096-dimension one, prefer a smaller output size if the model offers one.
+
+## Chunking
+
+Documents are converted to text, then split:
+
+- **`paragraph`** packs whole paragraphs into chunks up to `chunk_size` characters. A paragraph longer than that is split into sentences and lines, and a sentence longer than that into words.
+- **`recursive`** splits on blank lines, then lines, then sentences, then spaces, and finally at `chunk_size` characters, until every piece fits.
+
+`chunk_overlap` repeats the end of each chunk, cut back to a word boundary, at the start of the next, so a sentence split across two chunks can still be found. Each chunk records where it sits in the document text (`char_start`, `char_end`) and, in multimodal collections, its page (`page_no`).
+
+## Metadata schema
+
+`metadata_schema` checks the metadata of every upload into the collection. It supports this subset of JSON Schema:
+
+| Keyword | Where | Checks |
+| --- | --- | --- |
+| `type: "object"` | top level | Optional; anything else is refused. |
+| `required` | top level | These fields must be present. |
+| `properties.<field>.type` | per field | `string`, `number`, `integer`, `boolean`, `array` or `object`. |
+| `enum` | per field | The value is one of these. |
+| `pattern` | per field | A string matches this regular expression, anchored at both ends. |
+| `minLength`, `maxLength` | per field | String length in characters. |
+| `minimum`, `maximum` | per field | Number bounds. |
+
+```json
+{
+  "type": "object",
+  "required": ["department"],
+  "properties": {
+    "department": { "type": "string", "enum": ["hr", "legal", "engineering"] },
+    "year": { "type": "integer", "minimum": 2000 }
+  }
+}
 ```
 
-Returns `document_count`, `total_chunks`, `total_tokens`, `total_size_bytes`, and per-status counts.
+Fields not listed under `properties` are allowed. An upload that doesn't match is `400` with the reason, such as `metadata: Metadata is missing the required field "department".`
 
-## Default Query Settings
+## Truncate and delete
 
-Each collection can define default query settings that apply when not specified per-query:
+- `POST /v1/collections/{name}/truncate` deletes every document and chunk and keeps the collection and its settings. It needs `collection:delete`. A key pinned to the collection may truncate it.
+- `DELETE /v1/collections/{name}` drops the collection, its chunk table, its documents and their staged files. It needs `collection:delete`, and a pinned key can't do it.
 
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "docs",
-    "default_top_k": 20,
-    "default_min_score": 0.3,
-    "default_search_mode": "hybrid"
-  }'
+Both send a webhook: `collection.truncated` and `collection.deleted`. Neither can be undone.
+
+## Stats and analytics
+
+`GET /v1/collections/{name}/stats` counts what the collection holds:
+
+```json
+{
+  "collection": "handbook",
+  "document_count": 214,
+  "total_chunks": 9120,
+  "total_tokens": 1830400,
+  "total_size_bytes": 48211002,
+  "status_counts": { "ready": 210, "pending": 2, "processing": 1, "failed": 1 },
+  "vectors": { "rows": 9120, "table_bytes": 61349888, "index": "hnsw" }
+}
 ```
 
-When querying, if `top_k`, `min_score`, or `search_mode` are omitted, the collection's defaults are used. Hybrid scores are normalized after reciprocal rank fusion, so a `default_min_score` such as `0.3` can be used consistently across semantic and hybrid search.
+`total_tokens` is estimated at four characters per token.
 
-## Reranking
+`GET /v1/collections/{name}/analytics` summarizes its queries from the query log: for the last 24 hours, 7 days and 30 days, `query_count`, `avg_latency_ms`, `avg_score` and `avg_result_count`, and the 10 most frequent queries of the last 7 days in `top_queries`. The query log is kept for `query_log_retention_days` (90 by default).
 
-Collections can enable server-side reranking using the Cohere Rerank API:
-
-```bash
-curl -X POST http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "docs",
-    "reranking_enabled": true,
-    "reranking_model": "rerank-v3.5",
-    "reranking_api_key": "your-cohere-key"
-  }'
-```
-
-| Field | Default | Description |
-|-------|---------|-------------|
-| `reranking_enabled` | `false` | Enable reranking for this collection |
-| `reranking_model` | `"rerank-v3.5"` | Cohere reranking model |
-| `reranking_api_key` | `null` | Cohere API key (falls back to embedding key) |
-
-You can override reranking per query by passing `"rerank": true` or `"rerank": false`.
-
-## Multimodal Elements
-
-Set `multimodal_enabled: true` to preserve document structure alongside chunk vectors. Ingestion stores first-class element records for headings, tables, equations, images, page numbers, bounding boxes, captions, and nearby context. It does not retain binary image/table assets after temporary staging cleanup. Query and chat responses remain backward compatible; multimodal provenance appears in `multimodal_elements` when a retrieved chunk overlaps stored elements.
-
-Set `multimodal_enrichment_enabled: true` to queue asynchronous LLM summaries for image, table, and equation elements. Text-only or heading-only element sets are stored without queuing an enrichment job. Enrichment reuses the collection's own embedding key and runs only for collections on the `openai` provider; collections using `openai_compatible`, Cohere, or Voyage are not enriched. Core document readiness is still based on parse/chunk/embed completion; enrichment can finish later or fail independently.
-
-## Updating a Collection
-
-```bash
-curl -X PUT http://localhost:4000/v1/collections/research_papers \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "description": "Updated description",
-    "metadata": { "team": "engineering" },
-    "reranking_enabled": true,
-    "reranking_model": "rerank-v3.5",
-    "default_top_k": 20,
-    "default_min_score": 0.3,
-    "default_search_mode": "hybrid"
-  }'
-```
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `description` | string | Human-readable description |
-| `metadata` | object | Arbitrary key-value pairs |
-| `reranking_enabled` | boolean | Enable/disable reranking |
-| `reranking_model` | string | Cohere reranking model |
-| `reranking_api_key` | string | Cohere API key |
-| `multimodal_enabled` | boolean | Enable/disable element extraction for future ingestions |
-| `multimodal_enrichment_enabled` | boolean | Enable/disable asynchronous LLM element summaries |
-| `default_top_k` | integer | Default number of results (1–200) |
-| `default_min_score` | float | Default minimum similarity score |
-| `default_search_mode` | string | `semantic`, `keyword`, or `hybrid` |
-
-All fields are optional — only provided fields are updated.
-
-<Callout type="warn">
-Embedding configuration (provider, model, dimension) and chunk settings cannot be changed after creation.
-</Callout>
-
-## Deleting a Collection
-
-Deleting a collection removes all its documents and vectors:
-
-```bash
-curl -X DELETE http://localhost:4000/v1/collections/research_papers \
-  -H "Authorization: Bearer $BIGRAG_API_KEY"
-```
+See the [Collections API](/docs/api-reference/collections) for every endpoint.

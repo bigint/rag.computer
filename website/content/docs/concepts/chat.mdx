@@ -1,0 +1,108 @@
+---
+title: Chat
+description: Grounded answers over one collection, streamed as server-sent events, from OpenAI or an OpenAI-compatible model.
+---
+
+Chat answers a question from one collection. bigRAG searches the collection, puts the best chunks into the prompt, asks the chat model, and streams the answer back with the sources it used. Try it under **Chat** in the admin UI, or call [`POST /v1/chat`](/docs/api-reference/chat).
+
+## Stateless
+
+Each request is one question and one answer. bigRAG doesn't keep conversations: the messages it returns have IDs for your UI, but nothing is stored. To carry context between turns, put it in the `message` or the `system_prompt` yourself.
+
+## A request
+
+```bash
+curl -N -X POST https://rag.example.com/v1/chat \
+  -H "Authorization: Bearer bigrag_sk_..." -H "Content-Type: application/json" \
+  -d '{"collection": "docs", "message": "How many vacation days do new hires get?", "search_mode": "hybrid", "top_k": 8}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `collection`, `message` | Required. The message is up to 200,000 characters. |
+| `stream` | `true` by default. `false` returns one JSON response instead. |
+| `top_k`, `search_mode`, `min_score`, `rerank`, `filters` | Retrieval, as in [search](/docs/concepts/search). `top_k` falls back to the collection's default, then 5; at most 100. |
+| `multimodal` | Include tables and pictures from document elements, when the collection is multimodal. |
+| `model_provider`, `model`, `temperature` | Override the `chat_provider`, `chat_model` and `chat_temperature` settings. |
+| `system_prompt` | Replace the default prompt, up to 20,000 characters. |
+| `provider_api_key`, `provider_base_url` | Use your own key, and an OpenAI-compatible server. |
+
+The key needs the `chat:write` scope. Retrieved text sent to the model is capped by `chat_max_context_chars` (120,000 by default).
+
+## The stream
+
+With `stream` on, the response is `text/event-stream`. Events arrive in this order:
+
+| Event | Data |
+| --- | --- |
+| `user_message` | Your message, as a chat message. |
+| `sources` | `collection`, `sources` (the chunks used, with document, page and score) and `timings`. |
+| `delta` | `{"delta": "..."}`, a piece of the answer. Many of these. |
+| `assistant_message` | The whole answer, as a chat message. |
+| `done` | `{}` |
+
+The stream ends with `data: [DONE]`. A `: heartbeat` comment is sent at the start and every 15 seconds while nothing else is sent, so proxies keep the connection open.
+
+If something fails after the stream has started, such as no chat key or the model returning an error, you get an `error` event with `{"error": "..."}`, then `[DONE]`.
+
+```txt
+event: user_message
+data: {"id":"019...","role":"user","content":"How many vacation days do new hires get?",...}
+
+event: sources
+data: {"collection":"docs","sources":[{"id":"019..._3","text":"...","score":0.82,...}],"timings":{...}}
+
+event: delta
+data: {"delta":"New hires get "}
+
+event: assistant_message
+data: {"id":"019...","role":"assistant","content":"New hires get 20 days.",...}
+
+event: done
+data: {}
+
+data: [DONE]
+```
+
+## Errors before the stream
+
+Some problems are answered as plain HTTP errors, before any event:
+
+- `422` for an invalid request;
+- `403` when the key lacks `chat:write`;
+- `404` when the collection doesn't exist, or the key is pinned to another one;
+- `400` when the collection is split by tenant and the key has no tenant.
+
+With `stream: false`, a model error answers `502` with the code `upstream_error`.
+
+## Which key is used
+
+bigRAG picks the chat provider key in this order:
+
+1. `provider_api_key` in the request.
+2. The key the signed-in user saved under **Settings → Chat**, kept sealed. API keys belong to the user who minted them, so that user's saved key applies to them too.
+3. The instance key, the `chat_api_key` setting, which `BIGRAG_CHAT_API_KEY` sets at startup.
+
+The instance key is never sent to a custom server. With `provider_base_url` in the request, you must also send `provider_api_key` or have a saved key. If the `chat_base_url` setting points anywhere but OpenAI, the instance key can't be used either. Either case is refused with a message asking for a key: `400` with `stream: false`, an `error` event when streaming.
+
+Custom base URLs follow the [outbound URL policy](/docs/concepts/security#outbound-url-policy): add private model servers to `allowed_chat_base_urls` or turn on `allow_private_chat_base_urls`.
+
+## Question suggestions
+
+bigRAG can suggest five test questions for a collection, written by the chat model from a sample of its ready documents. The admin UI shows them as starting points in **Chat**.
+
+- `POST /v1/chat/question-suggestions` with `collection` (and optional `model`, `temperature`) generates and saves them. It needs `chat:write` and at least one ready document.
+- `GET /v1/chat/question-suggestions?collection=docs` returns the saved ones, with `generated_at` and `model`. It needs `chat:read`.
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `chat_provider` | `openai` | `openai` or `openai_compatible`. |
+| `chat_model` | `gpt-4.1` | The model used when the request names none. |
+| `chat_base_url` | unset | An OpenAI-compatible root, such as `http://vllm:8000/v1`. |
+| `chat_temperature` | `0.2` | From 0 to 2. |
+| `chat_max_context_chars` | `120000` | Retrieved characters sent to the model. |
+| `chat_api_key` | unset | The instance key. |
+
+Chat calls are recorded in the [access log](/docs/concepts/security#access-log) as `chat.generate`, without the message text.

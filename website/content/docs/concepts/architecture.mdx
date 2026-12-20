@@ -1,145 +1,141 @@
 ---
-title: Architecture deep-dive
-description: Why Turbopuffer + Postgres + Redis + Docling, how requests flow end-to-end, and where the ingestion pipeline actually does its work.
+title: Architecture
+description: One Go binary next to Postgres with pgvector and docling-serve, and how a document and a query move through it.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+bigRAG is one Go program, `bigrag`. It serves the REST API, the admin UI, MCP and the live updates, and it runs the background work: ingestion, webhook delivery, connector syncs and the periodic jobs. Postgres 18 with pgvector is the only datastore. docling-serve converts documents it can't read itself.
 
-bigRAG uses four distinct stores, each with a specific role, wired together through a FastAPI backend and Dramatiq worker queue.
-
-## Four-store design
-
-| Store | Role |
-|-------|------|
-| **Turbopuffer** | Dense embeddings, chunk text, payload metadata, BM25 full-text search, filtered semantic search, collection namespaces |
-| **Postgres** | Metadata and control plane: collections, documents, users, API keys, webhooks, query logs, audit trail, embedding cache. Transactions keep ingestion consistent across stores. |
-| **Redis** | Dramatiq broker for ingestion, connector, webhook, and maintenance actors; processing leases, cancellation epochs, idempotency-key cache, auth/collection/query hot-path caches, batched document-progress lookups, short-lived platform/health caches |
-| **Local disk** | Temporary ingestion staging shared by the API and worker. Staged originals are deleted after successful processing, final failure, cancellation, or document deletion. |
-
-<Callout type="info">
-Postgres and Redis run locally via `docker compose up`. Turbopuffer is the managed vector and full-text search backend.
-</Callout>
-
-The backend talks to Turbopuffer through the official Python client for namespace writes, deletes, health listing, vector queries, and BM25 queries.
-
-The admin UI uses TanStack Router's built-in route code splitting — each route transition pays for one route chunk, not a route chunk plus a nested page chunk. Postgres uses composite newest-first indexes for collection document lists and common access-log filters to avoid full sorts as data grows.
-
-## Identifier model
-
-bigRAG-owned records use native Postgres `uuid` columns generated as UUIDv7 values before insert. This covers users, sessions, API keys, collections, documents, upload sessions, connectors, webhooks, query logs, embedding presets, audit logs, and access logs — one canonical identifier shape, time-ordered for healthier newest-first indexes.
-
-Existing UUIDv4 rows remain valid because UUIDv4 and UUIDv7 share the same Postgres `uuid` type. Foreign keys store raw UUID values internally; the REST API and SDKs expose them as strings.
-
-Not every field ending in `id` is a bigRAG record ID:
-
-- External provider identifiers (S3 object keys, collection names, settings keys, session tokens, API keys, webhook secrets) remain opaque strings.
-- Vector-store point IDs are deterministic UUIDv5 values derived from the caller-facing vector or chunk ID, so Turbopuffer writes, deletes, and exports use stable point IDs without changing API-visible IDs.
-
-## Request flow — `POST /v1/collections/{name}/documents`
-
-```
-Client
-  │ multipart POST (file, metadata)
-  ▼
-FastAPI
-  │ 1. auth — session cookie or API key; enforces scoped-key permissions
-  │ 2. idempotency — replay cached response if Idempotency-Key hits
-  │    for small non-multipart mutating requests
-  │ 3. content-hash dedup — sha256 of bytes; if a dupe exists, return it
-  │ 4. validate — extension, magic bytes, zip-bomb guard, metadata schema
-  │ 5. INSERT documents row → commit
-  ▼
-Dramatiq Redis broker
-  ▼
-Dramatiq ingestion worker
-  │ a. Docling parse — OCR + layout analysis, export to markdown
-  │ b. chunk_document — paragraph or recursive strategy; tracks char offsets
-  │ c. embedding_cache.get_many — skip chunks we've embedded before
-  │ d. embed the misses — batched, with tiktoken truncation
-  │ e. vector_store.insert — backend upsert with dynamic metadata
-  │ f. UPDATE documents status = 'ready' and publish progress snapshots
-  ▼
-Webhook outbox actor
-  │ data-operation fan-out through pending delivery rows
+```mermaid
+flowchart LR
+  ui([Admin UI]) -- session cookie and /live --> server
+  sdk([SDKs and curl]) -- API key --> server
+  mcp([MCP clients]) -- /mcp or bigrag mcp --> server
+  subgraph bigrag[bigrag]
+    server[bigrag serve]
+    worker[bigrag worker]
+  end
+  server --> pg[(Postgres 18 and pgvector)]
+  worker --> pg
+  server -- convert --> docling[docling-serve]
+  worker -- convert --> docling
+  server -- embed, rerank, chat --> providers([Model providers])
+  worker -- embed --> providers
+  server --> staging[(Disk or S3 staging)]
+  worker --> staging
+  server -- sync --> buckets([S3 and R2 connectors])
+  server -- deliver --> hooks([Webhook receivers])
 ```
 
-Failure at any step marks the document `failed` with a typed error message. Active workers renew Redis leases while long jobs run. Transient failures are rescheduled as delayed Dramatiq messages; exhausted jobs are retained in the dead-letter list for operator visibility.
+| Part | What it does |
+| --- | --- |
+| `bigrag serve` | The default command. HTTP on `PORT` (4000), the built admin UI from `BIGRAG_WEB_DIR`, MCP at `/mcp`, ingestion workers, webhook delivery, connector syncs and, when it holds the lead, the periodic jobs. |
+| `bigrag worker` | The same background work without HTTP. Run it to ingest on more machines. See [Scaling](/docs/deployment/scaling). |
+| Postgres 18 + pgvector | Accounts, keys, collections, documents, chunks and vectors, queues, logs and settings. |
+| docling-serve | Converts PDF, Office files, HTML and images to Markdown and a structured document. |
+| Staging | Where an upload waits until a worker ingests it: a folder on disk (`BIGRAG_UPLOAD_DIR`) or an S3 bucket (`BIGRAG_STORAGE_S3_*`). |
 
-## Request flow — `POST /v1/collections/{name}/query`
+There is no separate vector database, cache or message broker. Every process talks to the same Postgres, so `serve` and any number of `worker` processes share the queues and see each other's writes.
 
+## Where things live
+
+### Chunks and vectors
+
+Each collection has its own table, `chunks_<collection id in hex>`, made in the same transaction that creates the collection. A row is one chunk:
+
+| Column | What it holds |
+| --- | --- |
+| `id` | The chunk ID: `<document_id>_<chunk_index>` for ingested chunks, or the ID you chose for a [raw vector](/docs/concepts/search#raw-vectors). |
+| `document_id` | The document the chunk came from. Deleting the document deletes its chunks. |
+| `chunk_index` | The chunk's position in its document. |
+| `text` | The chunk text. |
+| `metadata` | JSON: the document's metadata plus the chunk's own fields. Filters run on it. |
+| `embedding` | The vector, stored as `halfvec` (16-bit floats). |
+| `tsv` | A generated `tsvector` of the text for keyword search. |
+
+Every table has a GIN index on `tsv`, a GIN index on `metadata` and an index on `(document_id, chunk_index)`. A collection of up to 4000 dimensions also gets an HNSW index for cosine distance. pgvector can't index `halfvec` above 4000 dimensions, so a larger collection is searched exactly, row by row. The collection's `vector_index` field says which: `hnsw` or `exact`. See [Collections](/docs/concepts/collections#dimensions-and-the-vector-index).
+
+Deleting a collection drops its table. Truncating it empties the table.
+
+### Records and queues
+
+The rest is ordinary tables: users, sessions, API keys, embedding presets, collections, documents, document elements, upload sessions, webhooks and their deliveries, connector sources and sync jobs, the query, access and audit logs, the embedding cache and instance settings.
+
+Tables are their own queues:
+
+| Work | Queue | Claimed by |
+| --- | --- | --- |
+| Ingestion | `documents` with `status = 'pending'` | Every process's ingestion workers |
+| Multimodal enrichment | `document_elements` with `enrichment_status = 'pending'` | Every process |
+| Webhook delivery | `webhook_deliveries` with `status = 'pending'` | Every process |
+| Connector syncs | `connector_sync_jobs` with `status = 'pending'` | Every process |
+
+A worker claims a row with `FOR UPDATE SKIP LOCKED`, so two workers never take the same job. A new document sends `NOTIFY ingest`, which wakes idle workers at once; they also poll every few seconds.
+
+### Secrets
+
+Provider keys, webhook secrets, connector credentials and cached embeddings are sealed with AES-256-GCM under `BIGRAG_SECRETS_KEY` before they reach Postgres. Each sealed value is bound to its row, so it can't be copied to another row and opened there. See [Encryption](/docs/deployment/encryption).
+
+## The leader
+
+Some jobs must run in one place only. Each process asks Postgres for an advisory lock; the one that holds it is the leader and runs:
+
+- the ingestion reaper, which requeues documents whose worker stopped renewing its lease and fails those that ran out of attempts;
+- the connector scheduler, which queues scheduled syncs and reaps stale ones;
+- retention cleanup of the query and access logs, webhook deliveries, finished upload sessions, idempotency keys and expired sessions;
+- the embedding cache purge, by age and by row count.
+
+If the leader stops, another process takes the lock within seconds.
+
+## How a document is ingested
+
+```mermaid
+flowchart LR
+  upload([Upload]) --> stage[(Staging)]
+  upload --> row[documents row, pending]
+  row -- NOTIFY ingest --> claim[Worker claims it]
+  claim --> convert{Plain text?}
+  convert -- yes --> read[Read as UTF-8]
+  convert -- no --> docling[docling-serve]
+  read --> split[Chunk]
+  docling --> split
+  split --> embed[Embed in batches]
+  embed --> insert[(chunks table)]
+  insert --> ready[ready]
 ```
-Client → FastAPI
-  │ 1. auth → scope check (query:read)
-  │ 2. embed query when search mode needs vectors
-  │ 3. Turbopuffer semantic search (with metadata filters)
-  │ 4. optional hybrid fusion — Turbopuffer BM25 + reciprocal rank fusion
-  │ 5. optional rerank — Cohere Rerank v3.5
-  │ 6. attach timings (embed/search/rerank/cache/total)
-  ▼
-Response JSON with results and timings
+
+1. An upload is checked, hashed and staged, and a `documents` row is inserted with `status = 'pending'`. The same transaction sends `NOTIFY ingest`. An identical file already in the collection is returned instead of a new row.
+2. A worker claims the row, sets it to `processing` and takes a 30-minute lease, which it renews every minute while it works.
+3. The worker reads the staged file. `.txt`, `.md`, `.csv`, `.tsv`, `.json` and `.xml` are read directly as UTF-8. Everything else goes to docling-serve, which returns Markdown, and for multimodal collections a structured document with tables, pictures and pages.
+4. The text is split into chunks with the collection's strategy, size and overlap.
+5. Chunks are embedded in batches of `ingestion_batch_size`, several batches at once up to `embedding_concurrency`, and each batch is inserted into the collection's table.
+6. The row becomes `ready`, and the staged file is deleted.
+
+Each step writes the document's `progress`, and the admin UI follows it live. A failure is retried up to three times with backoff. See [Documents](/docs/concepts/documents).
+
+## How a query is answered
+
+```mermaid
+flowchart LR
+  q([Query]) --> mode{Mode}
+  mode -- semantic --> emb[Embed the query]
+  mode -- keyword --> fts[Full-text search]
+  mode -- hybrid --> emb
+  mode -- hybrid --> fts
+  emb --> knn[Cosine search on the HNSW index]
+  knn --> fuse[Fuse with RRF]
+  fts --> fuse
+  fuse --> rerank[Rerank, if on]
+  rerank --> out([Results])
 ```
 
-- **Keyword mode**: skips embeddings; runs BM25 over Turbopuffer full-text chunk data.
-- **Semantic mode**: uses the collection's configured embedding model.
-- **Hybrid mode**: fuses Turbopuffer ANN results with BM25 results via reciprocal rank fusion.
-- **Cache hits**: return the cached chunks with the current cache lookup latency, not the original uncached retrieval timings.
+1. The query is checked, and the API key's collection pin and tenant are applied as filters.
+2. Semantic and hybrid queries embed the query text, from an in-process cache when it was seen recently.
+3. Semantic search orders the chunk table by cosine distance. Keyword search uses Postgres full-text search to find candidates and scores them by the share of query terms they contain. Hybrid runs both at once and fuses them with reciprocal rank fusion.
+4. If reranking is on, Cohere reorders the results.
+5. Results under `min_score` are dropped, and the query is logged for analytics.
 
-## Why Docling
+See [Search](/docs/concepts/search).
 
-Alternatives considered:
+## Live updates
 
-| Alternative | Why not |
-|-------------|---------|
-| Unstructured.io | Requires network calls and a hosted inference server by default; bigRAG needs to run offline |
-| PyMuPDF + LangChain | OK for PDFs only; loses layout structure |
-| LlamaParse | Hosted only |
-
-Docling runs entirely locally, handles DOCX / PPTX / HTML / Markdown / images, and exposes layout provenance for citation metadata (`page_no`, `bbox`). PDFs with embedded text use a faster direct extractor; local OCR for scanned PDFs is enabled by default.
-
-## Why Turbopuffer
-
-| Capability | Why it matters |
-|------------|----------------|
-| Managed vector engine | Keeps ANN search and payload filtering outside the transactional database; Postgres stays the metadata and control plane |
-| Full-text plus vectors | Stores chunk text with full-text search enabled, so keyword search runs as BM25 and hybrid search fuses BM25 with semantic results |
-| Namespace isolation | Each collection maps to one namespace; deletion, truncation, export, and raw vector writes are scoped to one backend object |
-
-For single-tenant deployments under ~1M vectors, pgvector would work well. bigRAG keeps Postgres focused on durable metadata and uses Turbopuffer for retrieval-specific storage and query execution.
-
-## Scaling notes
-
-- **Horizontal API workers**: FastAPI is stateless past the lifespan. Run N replicas behind a load balancer; they share Postgres, Redis, and the configured vector-store clients. API replicas enqueue work but do not run background jobs in-process.
-- **Dramatiq workers**: run one or more `bigrag-worker` processes for ingestion, connector syncs, webhook outbox delivery, and cleanup. Worker heartbeat and queue state are visible through `/v1/stats`. Each worker initializes runtime dependencies before reserving jobs, aborts boot on failure, refreshes queue-scoped heartbeats while idle, and recovers stale processing leases on startup. Periodic maintenance and webhook outbox ticks are seeded after boot through Redis scheduler guards, so restarts and replicas do not create duplicate delayed messages.
-- **Vector backend**: Turbopuffer namespaces are created on first write and store bigRAG vector IDs as payload attributes while using backend-safe IDs internally for writes, deletes, and exports.
-- **Postgres replication**: the control plane is read-light; a warm-standby suffices for failover.
-- **Redis persistence**: enable `appendonly yes` (already set in the shipped compose file). Pending Dramatiq messages, delayed retries, processing leases, and dead-letter entries survive process restarts within the Redis durability window.
-
-## Connector service layout
-
-Connector routes stay provider-neutral through `connector_registry.py`. Reusable connector behavior lives in `bigrag.services.connectors`:
-
-- Account/config management
-- Source and sync-job persistence
-- Progress payloads and manifest updates
-- Sync status handling
-- Document handoff to the ingestion actor
-
-The S3 sync runner keeps job lookup, lifecycle state transitions, page scanning, stale remote deletion, and finalization in separate modules. Queue saturation completes the current sync as deferred work instead of mixing that state transition into the scanning loop.
-
-## Worker service boundaries
-
-The ingestion queue keeps Redis lease/recovery state separate from per-document processing so retry and dead-letter behavior can evolve without changing route-level APIs. Per-document processing depends on an explicit queue runtime interface for Redis stats, progress publishing, retry admission, conversion, and chunk embedding; the processing path no longer reaches through private queue internals.
-
-Document conversion is stage-based:
-
-- Storage staging downloads the original into a temporary worker-local file.
-- Plain-text files are decoded directly.
-- Structured files go through the isolated Docling converter.
-- PDFs first try embedded text extraction, then fall back to chunked OCR when enabled.
-- Progress events are emitted by the conversion boundary rather than by route handlers.
-
-Upload-session file requests follow the same route-thin pattern. The route validates auth, collection scope, and embedding readiness, then delegates item reservation, staged-file validation, persistence, deduplication, progress hydration, and failure response shaping to `bigrag.services.upload_session_files`.
-
-Retrieval is split by concern: cache lookup and timing attribution, search-mode dispatch, optional reranking, outcome logging, and multi-collection fanout live in separate retrieval modules behind the public `retrieve` and `retrieve_multi` exports.
-
-Scheduled connector ticks run as Dramatiq maintenance actors and claim due sources with row locks so multiple worker replicas do not create duplicate scheduled sync jobs. The S3 provider keeps credential validation, object listing, source helpers, and sync adapter wiring in separate modules.
+The admin UI keeps a WebSocket open at `/live`. When something changes, the server tells the UI which topics changed, such as `collections`, `collection:<id>` or `document:<id>`, and the UI fetches them again. Ingestion progress, new documents and settings changes show up without a reload.
