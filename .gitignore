@@ -1,51 +1,30 @@
-# Environment
 .env
 .env.local
 .env*.local
 
-# Data
 data/
 *.log
 
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.egg-info/
-*.egg
-.ruff_cache/
-.coverage
-coverage/
-htmlcov/
-dist/
-build/
-.venv/
+/bigrag
+*.test
 
-# Node
 node_modules/
-
-# Next.js
-.next/
-.source/
-out/
+dist/
 *.tsbuildinfo
-next-env.d.ts
+.vite/
+.output/
+.source/
 .tanstack/
 
-# Docker
-.docker/
+__pycache__/
+*.py[co]
+*.egg-info/
+.venv/
+.ruff_cache/
 
-# OS
 .DS_Store
 Thumbs.db
 
-# Models cache
-.cache/
-
-# Build output
-target/
-
-# AI
 .codex-screenshots/
 .playwright-mcp/
 .claude/

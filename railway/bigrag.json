@@ -2,15 +2,19 @@
   "$schema": "https://railway.app/railway.schema.json",
   "build": {
     "builder": "DOCKERFILE",
-    "dockerfilePath": "/api/Dockerfile",
+    "dockerfilePath": "/Dockerfile",
     "watchPatterns": [
-      "/api/**",
-      "/railway/api.json",
-      "/railway/variables/api.env"
+      "/server/**",
+      "/web/**",
+      "/go.mod",
+      "/go.sum",
+      "/Dockerfile",
+      "/railway/bigrag.json",
+      "/railway/variables/bigrag.env"
     ]
   },
   "deploy": {
-    "healthcheckPath": "/health",
+    "healthcheckPath": "/up",
     "healthcheckTimeout": 300,
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 10,

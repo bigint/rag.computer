@@ -3,27 +3,49 @@ default_install_hook_types: [pre-commit]
 repos:
   - repo: local
     hooks:
+      - id: gofmt
+        name: gofmt
+        entry: gofmt -l -w
+        language: system
+        types: [go]
+        pass_filenames: true
+      - id: biome-root
+        name: biome (root config and TypeScript SDK)
+        entry: pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        language: system
+        files: ^([^/]+\.jsonc?|sdks/typescript/.+\.(ts|json))$
+        exclude: ^pnpm-lock\.yaml$
+        pass_filenames: true
+        require_serial: true
+      - id: biome-web
+        name: biome (web)
+        entry: bash -c 'cd web && files=(); for f in "$@"; do files+=("${f#web/}"); done; pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true "${files[@]}"' --
+        language: system
+        files: ^web/.+\.(ts|tsx|json|css)$
+        exclude: ^web/(node_modules|dist)/
+        pass_filenames: true
+        require_serial: true
+      - id: biome-website
+        name: biome (website)
+        entry: bash -c 'cd website && files=(); for f in "$@"; do files+=("${f#website/}"); done; pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true "${files[@]}"' --
+        language: system
+        files: ^website/.+\.(ts|tsx|json|css)$
+        exclude: ^website/(node_modules|dist|\.output)/
+        pass_filenames: true
+        require_serial: true
       - id: ruff-check
-        name: ruff check (api + python sdk)
-        entry: uv run --project api ruff check --fix --force-exclude
+        name: ruff check (Python SDK)
+        entry: uv run --project sdks/python --with ruff ruff check --fix --force-exclude
         language: system
         types: [python]
-        files: ^(api/|sdks/python/src/)
+        files: ^sdks/python/src/
         pass_filenames: true
         require_serial: true
       - id: ruff-format
-        name: ruff format (api + python sdk)
-        entry: uv run --project api ruff format --force-exclude
+        name: ruff format (Python SDK)
+        entry: uv run --project sdks/python --with ruff ruff format --force-exclude
         language: system
         types: [python]
-        files: ^(api/|sdks/python/src/)
-        pass_filenames: true
-        require_serial: true
-      - id: biome-check
-        name: biome check
-        entry: pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
-        language: system
-        files: \.(ts|tsx|js|jsx|mjs|cjs|json|jsonc|css)$
-        exclude: ^(api/|.*/node_modules/|.*/\.next/|.*/dist/|pnpm-lock\.yaml$)
+        files: ^sdks/python/src/
         pass_filenames: true
         require_serial: true

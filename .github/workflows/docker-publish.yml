@@ -1,7 +1,7 @@
 name: Docker
 
 concurrency:
-  group: docker-deploy
+  group: docker-publish-${{ github.ref }}
   cancel-in-progress: true
 
 on:
@@ -10,11 +10,17 @@ on:
     branches: [main]
     types:
       - completed
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   push:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     env:
       DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -36,40 +42,36 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Read CalVer version
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: yoginth/bigrag
+          tags: |
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' || github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ env.DEPLOY_SHA }}
+
+      - name: Version
         id: version
         run: |
-          version=$(grep '^version = ' api/pyproject.toml | head -n 1 | sed -E 's/version = "([^"]+)"/\1/')
-          if [[ ! "$version" =~ ^[0-9]{4}\.[1-9][0-9]?\.[1-9][0-9]?$ ]]; then
-            echo "Invalid CalVer version: ${version}" >&2
-            exit 1
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${DEPLOY_SHA::12}" >> "$GITHUB_OUTPUT"
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push API
-        uses: docker/build-push-action@v7
-        with:
-          context: ./api
-          file: api/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            yoginth/bigrag-api:${{ steps.version.outputs.version }}
-            yoginth/bigrag-api:latest
-            yoginth/bigrag-api:${{ env.DEPLOY_SHA }}
-          cache-from: type=gha,scope=bigrag-api
-          cache-to: type=gha,mode=max,scope=bigrag-api
-
-      - name: Build and push UI
+      - name: Build and push
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: app/Dockerfile
+          file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            yoginth/bigrag-ui:${{ steps.version.outputs.version }}
-            yoginth/bigrag-ui:latest
-            yoginth/bigrag-ui:${{ env.DEPLOY_SHA }}
-          cache-from: type=gha,scope=bigrag-ui
-          cache-to: type=gha,mode=max,scope=bigrag-ui
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=bigrag
+          cache-to: type=gha,mode=max,scope=bigrag

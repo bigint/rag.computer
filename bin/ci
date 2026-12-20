@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+failed=()
+skipped=()
+
+step() {
+  local title=$1
+  shift
+  printf '\n\033[1m== %s\033[0m\n' "$title"
+  local started=$SECONDS
+  if (cd "$root" && bash -euo pipefail -c "$*"); then
+    printf '\033[32m✓ %s (%ss)\033[0m\n' "$title" "$((SECONDS - started))"
+  else
+    printf '\033[31m✗ %s\033[0m\n' "$title"
+    failed+=("$title")
+  fi
+}
+
+skip() {
+  printf '\n\033[1m== %s\033[0m\n\033[33m- skipped: %s\033[0m\n' "$1" "$2"
+  skipped+=("$1")
+}
+
+step "Shell: shellcheck" "shellcheck bin/ci bin/dev bin/setup"
+
+# shellcheck disable=SC2016
+step "Go: format" 'unformatted="$(gofmt -l server)" && { [ -z "$unformatted" ] || { echo "not gofmt-ed: $unformatted" >&2; exit 1; }; }'
+step "Go: modules tidy" "go mod tidy -diff"
+step "Go: vet" "go vet ./server/..."
+step "Go: test" "go test ./server/..."
+if curl -fsS --max-time 5 -o /dev/null https://vuln.go.dev/index/db.json.gz 2>/dev/null; then
+  step "Go: vulnerabilities" "go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./server/..."
+else
+  skip "Go: vulnerabilities" "vuln.go.dev is unreachable, so govulncheck can't read the vulnerability database"
+fi
+
+# shellcheck disable=SC2016
+step "Server: web types are current" 'out="$(mktemp)" && go run ./server types > "$out" && diff -u web/lib/api/types.ts "$out"; status=$?; rm -f "$out"; exit $status'
+
+step "Web: install" "cd web && pnpm install --frozen-lockfile"
+step "Web: lint" "cd web && pnpm lint"
+step "Web: dead code" "cd web && pnpm knip"
+step "Web: types" "cd web && pnpm typecheck"
+step "Web: build" "cd web && pnpm build"
+
+step "Docs: install" "cd website && pnpm install --frozen-lockfile"
+step "Docs: lint" "cd website && pnpm lint"
+step "Docs: types" "cd website && pnpm typecheck"
+step "Docs: build" "cd website && pnpm build"
+
+step "TypeScript SDK: install" "pnpm install --frozen-lockfile"
+step "TypeScript SDK: lint" "pnpm exec biome check --error-on-warnings ."
+step "TypeScript SDK: types" "pnpm --filter @bigrag/client run typecheck"
+step "TypeScript SDK: build" "pnpm --filter @bigrag/client run build"
+
+if command -v uv >/dev/null 2>&1; then
+  step "Python SDK: lint" "uv run --project sdks/python --with ruff ruff check sdks/python/src"
+  step "Python SDK: format" "uv run --project sdks/python --with ruff ruff format --check sdks/python/src"
+else
+  skip "Python SDK: lint" "uv is missing (brew install uv, or see https://docs.astral.sh/uv)"
+fi
+
+if [ ${#skipped[@]} -gt 0 ]; then
+  printf '\n\033[33mSkipped: %s\033[0m\n' "${skipped[*]}"
+fi
+if [ ${#failed[@]} -gt 0 ]; then
+  printf '\n\033[31mFailed: %s\033[0m\n' "${failed[*]}"
+  exit 1
+fi
+printf '\n\033[32mAll checks passed.\033[0m\n'

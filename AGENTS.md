@@ -1,150 +1,144 @@
-# bigRAG Platform Monorepo - Claude Instructions
+# bigRAG monorepo rules
 
-## Project Structure
+## Project structure
 
-- `api/` — Python/FastAPI backend (Docling ingestion + Turbopuffer vector search)
-- `sdks/typescript/` — TypeScript SDK (`@bigrag/client`)
-- `sdks/python/` — Python SDK (`bigrag`)
-- `app/` — admin UI (Vite + TanStack Router + Tailwind v4 + Base UI, `@bigrag/app`)
-- `website/` — Documentation site (Next.js + Fumadocs, content in `website/content/docs/`)
+- `server/` — the Go server, one binary `bigrag` (`go run ./server`): API, admin UI files, MCP, background workers.
+- `web/` — the admin UI (Vite, React 19, TanStack Router and Query, Tailwind v4, zustand), served by the Go server. Its own rules are in `web/AGENTS.md`.
+- `website/` — the docs site (TanStack Start and Fumadocs, prerendered), content in `website/content/docs/`.
+- `sdks/typescript/` — `@bigrag/client`.
+- `sdks/python/` — `bigrag`, a client library.
 
-## Style Guide
+The runtime is Go and TypeScript. The only other pieces are third-party images (Postgres with pgvector, docling-serve)
+and the published Python SDK.
 
-All coding guidelines, patterns, and conventions are documented in **[STYLEGUIDE.md](./STYLEGUIDE.md)**. Follow the rules and patterns defined there.
+## Style guide
+
+Coding conventions are in **[STYLEGUIDE.md](./STYLEGUIDE.md)**. Follow them.
 
 ### No comments
 
-Don't write comments or docstrings in code under `api/bigrag/`, `sdks/typescript/src/`, `sdks/python/src/`, `app/`, or `website/`. This includes `#`, `//`, `/* */`, `/** */` JSDoc, and Python `"""docstrings"""`. The diff and well-named identifiers should speak for themselves; surprising invariants belong in commit messages or PR descriptions, not in the code. The only allowed exceptions are functional directives — shebangs, `# type: ignore`, `# noqa`, `# ruff:`, `// @ts-…`, `// biome-ignore`, `// eslint-…`, and similar tool pragmas, plus Pydantic `Field(description="...")` strings that are load-bearing for OpenAPI.
+Don't write comments in code: no `//`, `/* */`, doc comments, JSDoc, Python docstrings, SQL `--` or `COMMENT ON`,
+HTML, CSS or MDX comments. Names carry the meaning; surprising invariants go in the commit message or PR description.
+The only exceptions are tool pragmas: `//go:embed`, `//go:build`, `//nolint:…`, `# shellcheck …`, `// biome-ignore …`,
+`// @ts-…`, `# noqa`, `# type: ignore` and the like.
 
-If you find yourself wanting to explain code, rename or restructure it instead.
+If you want to explain code, rename or restructure it instead.
 
 ### One thing per file
 
-The repo follows aggressive package-style splits. If a single file grows past ~300 LoC, look for a clean seam (per-handler, per-provider, per-stage) and split into a package directory. Examples already shipped:
+Packages are per domain and files are per concern. When a file grows past about 300 lines, split it along a clean
+seam (per handler group, per provider, per stage). Examples already shipped:
 
-- `api/bigrag/db/models/` (per domain: auth, collection, connector, document, instance, observability, preference, webhook)
-- `api/bigrag/app_factory/` (lifespan, exception_handlers, routers)
-- `api/bigrag/mcp/` (tools, unscoped, scoped, cli)
-- `api/bigrag/services/{embedding,retrieval,webhook,vector_store,storage,url_security,access_log,event_bus,queue_conversion,queue_embedding,chat,runtime_setting_specs}/` packages
-- `sdks/python/src/bigrag/resources/admin/` and `sdks/typescript/src/resources/admin/` (settings, users, api_keys, access, audit, connectors, embedding_presets, mcp_servers, vector_storage)
+- `server/api/` — one file per area (`collections.go`, `documents_upload.go`, `presets.go`, …).
+- `server/model/` — the API's JSON types, one file per area.
+- `server/embed/`, `server/convert/`, `server/chunk/`, `server/vectors/`, `server/search/` — one package per pipeline stage.
+- `sdks/typescript/src/resources/admin/` and `sdks/python/src/bigrag/resources/admin/` — one sub-resource per file.
 
-When adding new code, prefer the smallest meaningful module instead of dropping it into the nearest catch-all.
+When adding code, prefer the smallest meaningful module over the nearest catch-all.
 
-## Tech Stack
+## Tech stack
 
-- **Backend**: Python 3.12+, FastAPI, SQLAlchemy 2 (async) + asyncpg, Alembic, docling, openai, cohere, cryptography (Fernet for at-rest encryption of provider secrets), dramatiq (Redis broker)
-- **Vector DB**: Turbopuffer
-- **Metadata DB**: PostgreSQL 17
-- **Ingestion**: Docling (PDF, DOCX, PPTX, XLSX, HTML, Markdown, images)
-- **Embedding**: OpenAI, Cohere, Voyage, and OpenAI-compatible providers
-- **Caching/queues**: Redis (auth principal cache, embedding cache, dramatiq ingestion + webhook queues)
+- **Server**: Go 1.27.5, stdlib `net/http`, `pgx/v5` with raw SQL, `encoding/json/v2`, `log/slog`, `coder/websocket`, the MCP Go SDK, the AWS SDK for S3.
+- **Database**: Postgres 18 with pgvector — records, per-collection chunk tables, full-text search and the work queues.
+- **Conversion**: docling-serve over HTTP; plain-text formats are read in Go.
+- **Embedding**: OpenAI, OpenAI-compatible, Cohere and Voyage over plain HTTP. Reranking with Cohere. Chat with OpenAI or OpenAI-compatible models.
 
-## Package Management
+## Package management
 
-- **Python backend**: `uv` (lockfile at `api/uv.lock`)
-- **Python SDK**: `uv` (lockfile at `sdks/python/uv.lock`)
-- **TypeScript SDK + Website + App**: `pnpm` workspaces (root `pnpm-workspace.yaml`)
+- **Go**: `go.mod` and `go.sum` at the root.
+- **Web and docs**: each is its own pnpm project with its own lockfile (`web/pnpm-lock.yaml`, `website/pnpm-lock.yaml`).
+- **TypeScript SDK**: the root pnpm workspace (`pnpm-workspace.yaml` lists only `sdks/typescript`).
+- **Python SDK**: `uv` (`sdks/python/uv.lock`).
 
-**Gotcha**: `pnpm-workspace.yaml` sets `minimumReleaseAge: 10080` (7 days). Any `pnpm install` that triggers a fresh dependency resolution may fail for packages published in the last week (commonly rolldown, rollup, and @tanstack platform binaries). Either wait, or add the offending name to `minimumReleaseAgeExclude:`.
-
-## Linting
-
-- **Python**: `ruff` (config in `api/pyproject.toml`)
-- **TypeScript/JS**: `biome` (config in `biome.jsonc`)
-
-**Always run lint + format before committing.** Either let the pre-commit hook run them, or invoke them manually — never commit unformatted code:
-
-```bash
-# Python (api/)
-cd api && uv run ruff check --fix .
-cd api && uv run ruff format .
-
-# Python SDK
-uv run --project api ruff check --fix sdks/python/src
-uv run --project api ruff format sdks/python/src
-
-# TS / JS / JSON / CSS (everything else)
-pnpm exec biome check --write .
-```
-
-### Pre-commit hook
-
-The repo ships a `.pre-commit-config.yaml` that runs `ruff check`, `ruff format`, and `biome check` on staged files. Install it once per clone:
-
-```bash
-uv tool install pre-commit   # or: brew install pre-commit
-pre-commit install
-```
-
-After that, every `git commit` runs the same formatters for API Python and TS/JS/CSS files that CI enforces. Run package build/typecheck commands manually when touching SDKs. **NEVER skip hooks with `--no-verify`.** If a hook auto-fixes a file, the commit aborts — re-stage and commit again.
+**Gotcha**: every `pnpm-workspace.yaml` sets `minimumReleaseAge: 10080` (7 days), so a fresh resolution can refuse a
+package published in the last week. Wait, or add it to `minimumReleaseAgeExclude:`.
 
 ## Verification
 
-The old package-level unit/integration suites, end-to-end suites, and coverage commands have been removed. Do not add package test runners, end-to-end test runners, or coverage requirements back to feature work unless the project reintroduces them deliberately.
+`bin/ci` is the gate, and CI runs exactly it: shellcheck, gofmt, `go mod tidy -diff`, `go vet`, `go test`,
+govulncheck, the web types check, then lint, dead code, types and build for `web/`, `website/` and the TypeScript SDK,
+and ruff for the Python SDK when `uv` is installed. Run `bin/setup` once first. While iterating, run the package's own
+commands (`go build ./server/... && go vet ./server/...`, `pnpm --dir web lint`).
 
-Use lint, typecheck, build, compile, and runtime smoke checks for current verification. Keep `website/content/docs/development/testing.mdx` in sync when verification guidance changes, and do not commit generated coverage artifacts.
+Go tests are stdlib `testing`, white-box tests of pure functions; there are no end-to-end suites or coverage
+requirements. Check behaviour against a running instance (`bin/dev`). Keep `website/content/docs/development/` in
+sync when verification changes.
 
-## Architecture Notes
+Format before committing: `gofmt -w server`, `pnpm exec biome check --write .` (root and SDK), `pnpm --dir web lint:fix`,
+`pnpm --dir website lint:fix`. The `.pre-commit-config.yaml` hooks run the same formatters (`pre-commit install` once).
+**Never skip hooks with `--no-verify`.**
 
-- Backend uses FastAPI dependency injection via `bigrag/db/session.py::get_session` and `bigrag.middleware.auth::get_current_user` / `require_admin_session`.
-- Database layer lives in `bigrag/db/`: `engine.py` (async engine), `session.py` (FastAPI `get_session` dependency), `models/` (ORM models, split by domain), `bootstrap.py` (stamp-or-upgrade on startup). Schema changes go through Alembic (`api/alembic/`). Migrations are collapsed into a single `0001_initial_schema.py` — re-emit (do not stack new revisions) when models change, and run `alembic revision --autogenerate -m drift_check` to confirm no drift.
-- The user-session ORM model is `UserSession` (table `sessions`) — not `Session`, which would clash with SQLAlchemy's own session class.
-- App factory: `api/bigrag/app_factory/{lifespan,exception_handlers,routers}.py` assembled by `bigrag/main.py::create_app()`.
-- Services are organized by domain under `api/bigrag/services/` — most non-trivial ones are packages (`embedding/`, `retrieval/`, `webhook/`, `vector_store/`, `storage/`, `url_security/`, `access_log/`, `event_bus/`, `queue_conversion/`, `queue_embedding/`, `chat/`, `runtime_setting_specs/`).
-- Tenant scoping: route handlers call `enforce_collection_pin(user, collection_name)` from `routers/__init__.py` to honor pinned API keys. Connector accounts/sources carry an optional `tenant_id` column.
-- Background workers: Dramatiq actors live in `services/jobs/`. The ingestion queue (`services/queue.py`) drains via `bigrag-worker`.
-- MCP server: `api/bigrag/mcp/` package (`tools`, `unscoped`, `scoped`, `cli`); entry point `bigrag-mcp = "bigrag.mcp:cli"`.
-- SDK uses resource namespaces: `client.collections.list()`, `client.documents.upload()`, `client.admin.users.list()` etc. The `admin` resource is itself a package — sub-resources live in `resources/admin/{settings,users,api_keys,access,audit,connectors,embedding_presets,mcp_servers,vector_storage}.py`.
-- SDK reliability: both Python and TypeScript SDKs send `Idempotency-Key: <uuid4>` on POST/PUT/PATCH/DELETE and only retry mutating calls when an idempotency key is present. Both expose typed error subclasses (`BadRequestError`, `ConflictError`, `PayloadTooLargeError`, `UnprocessableEntityError`, `BadGatewayError`, `ServiceUnavailableError`, etc.).
+## Architecture notes
+
+- `server/main.go` dispatches the subcommands: `serve` (default: HTTP, workers and leader jobs), `worker` (workers and leader jobs, no HTTP), `setup-code`, `reset-password <email>`, `types`, `healthcheck`, `mcp`.
+- Config is the environment only (`server/config`); a bad value exits with status 78. Runtime settings people change in the UI live in `instance_settings` (`server/settings`).
+- Handlers are `func (s *AppState) handleXxx(w, r) error` in `server/api/`, registered per area as `httpapi.Routes`. Order: authorize → decode → validate → `Store.Write` transaction → SQL → `audit.Record` in the transaction → commit → `Live.Changed(topics)` → respond.
+- The schema is one embedded migration, `server/migrations/0001_init.sql`, until the first release. Change it in place, without comments. IDs are `uuidv7()`; times are bound from Go with `store.Now()`.
+- Each collection keeps its chunks in its own table, `chunks_<collection uuid hex>` (`server/vectors`), with `halfvec` embeddings (HNSW up to 4000 dimensions, exact scan above) and a generated `tsvector`.
+- Queues are tables claimed with `FOR UPDATE SKIP LOCKED` and woken with `LISTEN/NOTIFY`: documents (ingestion), document elements (enrichment), connector sync jobs and webhook deliveries. One process leads the periodic jobs through a Postgres advisory lock (`server/leader.go`).
+- `/live` is a WebSocket. Topics carry no payload; pages refetch over REST when told a topic changed.
+- `go run ./server types` generates `web/lib/api/types.ts` from `server/model`; CI fails when it's stale.
+- The SDKs use resource namespaces (`client.collections.list()`, `client.documents.upload()`, `client.admin.users.list()`), send `Idempotency-Key` on mutating calls and retry them only with a key.
 
 ## Code conventions
 
-- **Errors to clients**: never `detail=str(exc)` — use `safe_error_detail(exc, fallback)` from `services/error_sanitize.py`. For persisted error messages (`Document.error_message`, `ConnectorSource.last_error`, SSE error frames), use `sanitize_message_text(...)` so secrets/URLs/exception internals never leak.
-- **`uuid_or_404(value, label)`**, **`decode_cursor_or_400(cursor)`**, **`ensure_embedding_or_400(collection)`**, **`verify_or_422(...)`**, **`is_mcp_key(key)`**, **`enforce_collection_pin(user, name)`** are canonical helpers — use them instead of inlining the patterns.
-- **CHECK constraints** go in `__table_args__`, not inline on `mapped_column(sa.CheckConstraint(...))`, so Alembic autogenerate picks them up.
-- **No `routers → services → routers` imports.** Helpers that services need live in `api/bigrag/services/`, not `api/bigrag/routers/`.
+- Errors people read are full sentences ending in a period: `httpapi.ErrNotFound("collection")` answers "No such collection.". Bodies are `{"error": "…", "code"?: "…"}`; validation is 422 with `{"error": "…", "errors": {"field": ["…"]}}`.
+- Never send an internal error's text to a client. Unexpected errors become 500 "Something went wrong." and are logged with the request id. Errors stored on rows (document, connector, delivery) are sanitized first.
+- Outbound requests to user-supplied URLs (webhooks, OpenAI-compatible base URLs, S3 endpoints) go through `server/urlsafe`.
+- Secrets at rest go through `server/vault` with a binding that ties the ciphertext to its row; never log a value that holds one.
+- Log with `slog`, lowercase verb phrases, snake_case attributes and `"error", err.Error()`.
+- No import cycles through `server/api`: helpers other packages need live in their own package.
 
 ## Documentation
 
-**Always update the docs site when making any code change.** This includes adding, updating, or removing features, endpoints, models, config options, SDK methods, or CLI flags. The docs live in `website/content/docs/` as `.mdx` files.
+**Update the docs site with every change people or operators see**: a feature, endpoint, field, setting, environment
+variable, flag, command, limit or default. Pages live in `website/content/docs/` as `.mdx`; list new pages in their
+folder's `meta.json`.
 
-Pages to keep in sync:
+- `api-reference/` — endpoints, request and response shapes, error codes.
+- `concepts/` — features, examples, curl snippets.
+- `sdks/typescript.mdx`, `sdks/python.mdx`, `sdks/mcp.mdx` — SDK methods and MCP tools.
+- `getting-started/configuration.mdx` — environment variables and runtime settings.
+- `deployment/` — Docker Compose, Railway and production settings.
 
-- `api-reference/` — endpoint signatures, request/response schemas, error codes
-- `concepts/` — feature explanations, examples, and curl snippets
-- `sdks/typescript.mdx`, `sdks/python.mdx`, `sdks/mcp.mdx` — SDK method signatures and usage
-- `getting-started/configuration.mdx` — environment variables and TOML options
-- `deployment/` — Docker Compose snippets and production settings
-- `comparison.mdx` — if a new feature is a differentiator vs competitors
-
-If a feature is removed, remove it from the docs too. Never leave stale references.
+When something is removed, remove it from the docs too. Run the docs' lint, types and build before calling a change
+finished.
 
 ## Development
 
 ```bash
-./dev.sh            # starts infra + backend + worker
-./dev.sh --infra    # postgres + redis only
-./dev.sh --website  # docs site only
-pnpm dev:app        # admin UI on localhost:3000
+bin/setup   # Go modules and the pnpm packages
+bin/dev     # Postgres and docling-serve in Docker, Go on :4001, Vite on :3000
+bin/ci      # every check CI runs
 ```
 
-- admin UI: http://localhost:3000 (first run → `/setup` to create admin)
-- Backend API: http://localhost:4000 (Swagger docs at /docs)
-- Postgres: localhost:5432
-- Redis: localhost:6379
+- Admin UI: http://localhost:3000 (Vite; sends `/v1`, `/live`, `/health`, `/up` and `/mcp` to Go). First run asks for the setup code that the server prints, or `go run ./server setup-code` with the same `BIGRAG_SECRET_KEY`.
+- Go server: http://localhost:4001.
+- Docs site: `pnpm dev:website`, http://localhost:3100.
+- Postgres: `127.0.0.1:5432` (`BIGRAG_DEV_POSTGRES_PORT` to move it); docling-serve: `127.0.0.1:5001`.
 
-`dev.sh` only tears down the docker stack that it started — if you ran `docker compose up` separately before invoking `dev.sh`, it leaves that running on exit.
+`bin/dev` reuses the `bigrag-dev-postgres` and `bigrag-dev-docling` containers and leaves them running.
 
-## MCP server
+## MCP
 
-The `bigrag-mcp` entry point (`api/bigrag/mcp/cli.py`) wraps the REST API as MCP tools for Claude Desktop / Cursor / etc. It's an HTTP client, not an in-process bolt-on — auth is via `BIGRAG_API_KEY`. Pinned (collection-scoped) and unscoped tool surfaces live in `api/bigrag/mcp/scoped.py` and `api/bigrag/mcp/unscoped.py`; shared call helpers + HTTP plumbing in `api/bigrag/mcp/tools.py`. When adding or renaming an API endpoint that retrieval clients care about, update the matching tool surface and the docs at `website/content/docs/sdks/mcp.mdx`.
+The server serves MCP over streamable HTTP at `/mcp` with an API key as the bearer token, and `bigrag mcp` proxies
+stdio clients to a remote server's `/v1` (`--url`, `--api-key`, or `BIGRAG_URL` and `BIGRAG_API_KEY`). Tools live in
+`server/mcp/` and call the Go services directly with the caller's principal: 8 for unscoped keys, 6 for keys pinned to
+a collection. When adding or renaming an endpoint retrieval clients use, update the tools and `sdks/mcp.mdx`.
 
 ## Auth model
 
-Auth is admin-account + session cookie (admin UI) or minted API keys (`bigrag_sk_...`, external clients). First admin is created via the admin UI's `/setup` page; subsequent admins via `/users`; API keys via `/api-keys`. There is no shared-secret env var — do not introduce one.
+Admin accounts sign in with a session cookie (`bigrag_session`); external clients use minted API keys
+(`Authorization: Bearer bigrag_sk_…`, stored as SHA-256 digests). The first admin is created on the first-run page with
+the setup code derived from `BIGRAG_SECRET_KEY`; later admins under Users, keys under API keys. Mutating cookie
+requests must carry an `Origin` equal to `BIGRAG_URL` or a configured CORS origin. There is no shared-secret API token;
+don't introduce one.
 
-API keys can be pinned to a single collection (`permissions.collection`). Route handlers MUST call `enforce_collection_pin(user, collection_name)` for collection-scoped operations so a pinned key sees a 404 for any other collection. The middleware-level `enforce_collection_scope` runs first, but the route-level helper is defense-in-depth.
+Keys can be pinned to one collection. Collection-scoped handlers must call `enforceCollectionPin(principal, name)` so
+a pinned key gets 404 for any other collection, and `forbidPinned` for unscoped operations.
 
 ## Cleanup discipline
 
-When adding a feature, also clean up what's left from the previous shape: stale imports, dead branches, comments-that-explain-code, single-callsite helpers that should be inlined, and constants/aliases nobody reads. The "no comments" + "package-style splits" + "no `routers → services → routers`" rules above only stay true if every change actively maintains them.
+When adding a feature, clean up what the previous shape left behind: stale imports, dead branches, comments, helpers
+with one caller that should be inlined, and constants nobody reads. The rules above only stay true if every change
+keeps them.

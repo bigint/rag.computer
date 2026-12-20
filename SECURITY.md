@@ -1,56 +1,56 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Reporting a vulnerability
 
-| Version | Supported |
-| ------- | --------- |
-| 2026.x  | Yes       |
+Report vulnerabilities privately through
+[GitHub's reporting form](https://github.com/bigint/rag.computer/security/advisories/new) or by email to
+**yoginth@hey.com**. Do not put details in a public issue.
 
-## Reporting a Vulnerability
+Include the version (`bigrag -version`), a description, the steps to reproduce and the impact you see. We acknowledge
+reports within 48 hours, assess them within 5 business days, aim to release a fix within 30 days, and credit reporters
+in the advisory unless they prefer otherwise.
 
-If you discover a security vulnerability in bigRAG, please report it responsibly.
+## Supported versions
 
-**Do not open a public GitHub issue for security vulnerabilities.**
-
-Instead, please email **yoginth@hey.com** with:
-
-- A description of the vulnerability
-- Steps to reproduce the issue
-- The potential impact
-- Any suggested fixes (if applicable)
-
-## Response Timeline
-
-- **Acknowledgment**: Within 48 hours of your report
-- **Initial assessment**: Within 5 business days
-- **Fix and disclosure**: We aim to release a patch within 30 days of confirmed vulnerabilities
-
-## Disclosure Policy
-
-- We will coordinate with you on a disclosure timeline
-- We will credit reporters in the security advisory (unless you prefer anonymity)
-- We ask that you do not publicly disclose the vulnerability until a fix is available
+Fixes land on `main` and in the next release. Only the latest release is supported.
 
 ## Scope
 
-The following are in scope:
+In scope: the Go server (`server/`), the admin UI (`web/`), the `yoginth/bigrag` image, and the TypeScript and Python
+SDKs. Out of scope: vulnerabilities in third-party images or dependencies (report them upstream), deployments that
+ignore the guidance below, and resource exhaustion from expected use such as very large uploads.
 
-- The bigRAG API server and all Python packages in this repository
-- Official Docker images
-- Official client SDKs (Python, TypeScript)
+## How bigRAG keeps secrets
 
-The following are out of scope:
+- **Keys.** `BIGRAG_SECRETS_KEY` (32 random bytes, base64) seals every secret bigRAG stores with AES-256-GCM: provider
+  API keys, preset and collection keys, webhook signing secrets, connector credentials and embedding-cache rows. Each
+  ciphertext is bound to its row, so a sealed value copied to another row doesn't open. At startup the server checks
+  the key against a sealed marker and refuses to run with the wrong one. Losing the key loses those secrets; store it
+  like a database password, apart from database backups.
+- **Setup code.** `BIGRAG_SECRET_KEY` (at least 32 bytes) derives, through HKDF, the code that the first-run page asks
+  for, so nobody who merely reaches a fresh instance can claim it. The server prints the code at startup when it runs in a
+  terminal, and `bigrag setup-code` prints it anywhere. Setup closes once the first admin exists.
+- **Passwords** are hashed with argon2id. **Sessions** are random tokens kept as digests, sent in the `bigrag_session`
+  cookie (`HttpOnly`, `SameSite=Lax` unless an admin changes it, `Secure` when `BIGRAG_URL` is https). **API keys** (`bigrag_sk_…`) are 256-bit
+  random values stored as SHA-256 digests and shown once.
+- **Requests.** The server refuses any `Host` other than `BIGRAG_URL`'s, against DNS rebinding. Mutating requests
+  that carry a session cookie must send an `Origin` equal to `BIGRAG_URL` or a configured `cors_origins` entry. The
+  admin UI is served with a strict Content-Security-Policy.
+- **Outbound requests.** URLs that people supply (webhook targets, OpenAI-compatible base URLs, S3 endpoints) are
+  checked before every request and on every redirect: http or https only, no credentials in the URL, and no private,
+  loopback, link-local or reserved addresses unless an admin allows them (`allow_private_embedding_base_urls`,
+  `allow_private_chat_base_urls`, `allow_local_webhooks`, or the base URL allowlists).
+- **Errors.** Responses never carry an internal error's text; unexpected errors answer "Something went wrong." with a
+  request id that matches the server log. Errors stored on documents, connectors and deliveries are sanitized of
+  secrets and URLs.
+- **Audit.** Changes are recorded in the audit log in the same transaction as the change; every API request is in the
+  access log, kept for `access_log_retention_days`.
 
-- Third-party dependencies (report to the upstream project)
-- Self-hosted deployments with misconfigured infrastructure
-- Denial of service via expected resource exhaustion (e.g., uploading very large documents)
+## Deploying safely
 
-## Security Best Practices
-
-When deploying bigRAG in production:
-
-- Run behind a reverse proxy (nginx, Caddy) with TLS termination
-- Use network-level access controls to restrict who can reach the API
-- Enable authentication if exposed to untrusted networks
-- Keep bigRAG updated to the latest version
-- Monitor logs for unusual access patterns
+- Serve bigRAG over https and set `BIGRAG_URL` to its https address.
+- Keep Postgres and docling-serve on a private network; neither should be reachable from the internet.
+- Generate `BIGRAG_SECRET_KEY` with `openssl rand -hex 64` and `BIGRAG_SECRETS_KEY` with `openssl rand -base64 32`,
+  and keep them out of the repository and the image.
+- Give API keys the narrowest scopes they need, and pin keys to a collection where you can.
+- Keep bigRAG on the latest release.

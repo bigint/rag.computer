@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+need() {
+  command -v "$1" >/dev/null 2>&1 || { echo "bin/setup: $1 is missing: $2" >&2; exit 1; }
+}
+
+need go "Go 1.27.5 or later: brew install go, or see https://go.dev/dl"
+need node "Node 24 or later: brew install node, or see https://nodejs.org"
+need shellcheck "brew install shellcheck, or apt-get install shellcheck"
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+[ "$node_major" -ge 24 ] || { echo "bin/setup: Node $node_major is too old: use Node 24 or later" >&2; exit 1; }
+command -v docker >/dev/null 2>&1 || echo "bin/setup: docker is missing: bin/dev runs Postgres and docling-serve in Docker" >&2
+
+echo "== Go: modules"
+(cd "$root" && go mod download)
+
+if ! command -v pnpm >/dev/null 2>&1; then
+  need corepack "npm install -g corepack"
+  corepack enable || { echo "bin/setup: corepack enable failed: run it with write access to Node's directory, or npm install -g pnpm" >&2; exit 1; }
+fi
+
+for dir in web website .; do
+  [ -f "$root/$dir/package.json" ] && [ -f "$root/$dir/pnpm-lock.yaml" ] || continue
+  echo "== ${dir/#./SDKs}: packages"
+  (cd "$root/$dir" && pnpm install --frozen-lockfile)
+done
+
+echo "Ready. bin/dev runs bigRAG at http://localhost:3000, with Postgres and docling-serve in Docker."

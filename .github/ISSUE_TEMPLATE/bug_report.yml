@@ -19,7 +19,7 @@ body:
       label: Steps to reproduce
       description: Minimal steps to reproduce the issue. Include curl commands, SDK snippets, or a small script if helpful.
       placeholder: |
-        1. Start `./dev.sh`
+        1. Start `bin/dev`
         2. Create a collection with `curl ...`
         3. Upload `paper.pdf`
         4. Observe the error
@@ -53,14 +53,14 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: OS, Python version, Node version, embedding provider, etc.
+      description: OS, deployment (Docker image, compose, Railway, source), Postgres and pgvector versions, embedding provider, etc.
       placeholder: |
         - OS: macOS 14.5
-        - Python: 3.12.4
+        - Deployment: docker compose (yoginth/bigrag:latest)
         - Embedding provider: openai (text-embedding-3-small)
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Relevant logs. Set `BIGRAG_LOG_LEVEL=debug` for detailed output.
+      description: Relevant logs. Set `BIGRAG_LOG=debug` for detailed output.
       render: shell

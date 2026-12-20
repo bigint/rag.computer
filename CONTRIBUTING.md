@@ -1,135 +1,95 @@
 # Contributing to bigRAG
 
-Thank you for your interest in contributing to bigRAG. This guide will help you get started.
+Thank you for helping. This guide covers setup, the checks a change must pass and how to send it.
 
-## Getting Started
+## Setup
 
-### Prerequisites
-
-- **Python 3.12+** with [uv](https://docs.astral.sh/uv/)
-- **Node.js 20+** with [pnpm](https://pnpm.io/) (via corepack)
-- **Docker** and **Docker Compose** — for Postgres and Redis
-
-### Development Setup
+You need Go 1.27.5 or later, Node 24 or later with pnpm (through corepack), Docker, and shellcheck. `uv` is optional;
+`bin/ci` uses it to lint the Python SDK.
 
 ```bash
-# Clone the repository
 git clone https://github.com/bigint/rag.computer.git
 cd rag.computer
-
-# Start everything (backend + website + infrastructure)
-./dev.sh
-
-# Or start only specific services
-./dev.sh --backend     # Docker infra + Python API
-./dev.sh --website     # Docs site only
-./dev.sh --infra       # Docker services only
-./dev.sh --no-install  # Skip dependency installation (faster restart)
+bin/setup   # Go modules and the packages of web/, website/ and the TypeScript SDK
+bin/dev     # Postgres and docling-serve in Docker, Go on :4001, the admin UI on http://localhost:3000
 ```
 
-Or manually:
+The first-run page asks for the setup code the server prints when it starts. To test ingestion end to end without a
+paid key, run an OpenAI-compatible embedding server locally, such as Hugging Face text-embeddings-inference, and add
+it as an OpenAI-compatible preset.
+
+The docs site runs with `pnpm dev:website` on http://localhost:3100.
+
+## Layout
+
+```
+server/            the Go server: package main and one package per domain
+  api/             HTTP handlers, one file per area
+  model/           the API's JSON types, which generate web/lib/api/types.ts
+  migrations/      0001_init.sql, embedded
+  vectors/ search/ embed/ convert/ chunk/ ingest/ chat/ connectors/ webhooks/ mcp/ …
+web/               the admin UI
+website/           the docs site, content in website/content/docs
+sdks/typescript/   @bigrag/client
+sdks/python/       bigrag
+bin/               setup, dev, ci
+```
+
+## Making changes
+
+- Branch from `main` with a descriptive name: `feat/…`, `fix/…`, `refactor/…`, `docs/…`.
+- Follow [AGENTS.md](AGENTS.md) and [STYLEGUIDE.md](STYLEGUIDE.md). In short: no comments, one thing per file, errors
+  people read are full sentences, and the docs change with the code.
+- After changing `server/model`, regenerate the web types: `pnpm --dir web generate`.
+- After changing the schema, edit `server/migrations/0001_init.sql` in place until the first release.
+
+### Checks
 
 ```bash
-# Start infrastructure
-docker compose up postgres redis -d
-
-# Set up the Python backend
-cd api
-uv sync
-uv run python -m bigrag.main
+bin/ci
 ```
 
-### Project Structure
-
-```
-bigrag/
-├── api/                   # Python/FastAPI backend
-│   ├── bigrag/
-│   │   ├── main.py        # App factory + lifespan
-│   │   ├── deps.py        # FastAPI dependency injection
-│   │   ├── config.py      # Settings
-│   │   ├── db/            # SQLAlchemy engine, session, ORM models, bootstrap
-│   │   ├── alembic/       # Schema migrations
-│   │   ├── models/        # Pydantic request/response models
-│   │   ├── services/      # Business logic (embedding, ingestion, retrieval, webhooks)
-│   │   ├── routers/       # API route handlers
-│   │   └── middleware/    # Auth middleware
-│   ├── alembic/
-│   └── pyproject.toml
-├── sdks/typescript/       # TypeScript SDK (@bigrag/client)
-├── sdks/python/           # Python SDK (bigrag)
-├── app/                   # Admin UI (TanStack Router + React)
-├── website/               # Docs site (Next.js + Fumadocs)
-├── docker-compose.yml     # Full stack (Postgres, Redis, API)
-├── biome.jsonc            # Biome linting config for TypeScript
-├── pnpm-workspace.yaml    # pnpm workspace config
-├── dev.sh                 # One-command dev setup
-└── bigrag.toml            # Backend configuration
-```
-
-## Making Changes
-
-### Branching
-
-- Create a feature branch from `main`: `git checkout -b feat/my-feature`
-- Use conventional commit prefixes: `feat/`, `fix/`, `refactor/`, `docs/`
-
-### Coding Standards
-
-- **Python**: Run `ruff check . && ruff format .` before committing
-- **TypeScript**: Run `pnpm lint` from the root (uses Biome)
-- **Type hints**: Use type annotations on all public functions
-
-### Verifying Changes
+`bin/ci` runs everything CI runs, and CI runs exactly `bin/ci`: shellcheck, gofmt, `go mod tidy -diff`, `go vet`,
+`go test`, govulncheck, the web types check, then lint, types and build for `web/`, `website/` and the TypeScript
+SDK, and ruff for the Python SDK. Install the pre-commit hooks once to format on commit:
 
 ```bash
-pnpm check
+uv tool install pre-commit   # or: brew install pre-commit
+pre-commit install
 ```
 
-`pnpm check` runs Biome, Ruff, workspace typechecks, app / SDK / docs builds, and a Python backend compile pass. Use targeted package commands while iterating, then run the root check before opening a PR.
+Never skip hooks with `--no-verify`.
 
-### Commit Messages
+### Commit messages
 
 Use [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```
 feat: add hybrid search fusion scoring
-fix: correct chunking overlap logic
-refactor: simplify embedding model registry
-docs: update API reference for query endpoint
-chore: update ingestion pipeline fixtures
+fix: keep chunk overlap within the window
+docs: document the query filters
 ```
 
-### Release Versioning
+### Versions
 
-bigRAG release artifacts use [CalVer](https://calver.org/) with the `YYYY.M.D` scheme, without zero-padding month or day so npm and Python package versions stay compatible. A release on May 23, 2026 is `2026.5.23`.
+Releases use [CalVer](https://calver.org/) `YYYY.M.D` without zero padding, so a release on May 23, 2026 is
+`2026.5.23`. A platform release tags `v2026.5.23`, which publishes the `yoginth/bigrag` image with that version; the
+SDKs can release on their own.
 
-When cutting a coordinated platform release, keep the API package, SDK packages, SDK user-agent constants, Docker image tags, and docs examples on the same CalVer version. SDK-only releases can ship independently from the API, admin UI, and docs packages.
+## Pull requests
 
-## Pull Request Process
+1. Open an issue first for a significant change, to agree on the approach.
+2. Make the change with its docs, and run `bin/ci`.
+3. Open a pull request against `main` and answer review feedback.
 
-1. **Open an issue first** for significant changes to discuss the approach
-2. **Create a branch** from `main` with a descriptive name
-3. **Make your changes** following the coding standards above
-4. **Run the relevant lint, typecheck, build, and runtime smoke checks** locally
-5. **Push your branch** and open a pull request against `main`
-6. **Address review feedback** promptly
+A pull request needs CI green, one maintainer's approval and no conflicts with `main`.
 
-### PR Requirements
+## Reporting bugs
 
-- All CI checks must pass, including the root `pnpm check` job
-- At least one maintainer approval
-- No merge conflicts with `main`
-
-## Reporting Bugs
-
-Open an issue with:
-
-- bigRAG version and how you installed it (Docker, pip, source)
-- Steps to reproduce
-- Expected vs actual behavior
-- Relevant logs (run `python -m bigrag.main --log-level debug` for detailed output)
+Open an issue with the bigRAG version (`bigrag -version`) and how you run it, the steps to reproduce, what you expected
+and what happened, and the server log around it (`BIGRAG_LOG=debug` for more). Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
+By contributing, you agree that your contributions are licensed under the MIT License.

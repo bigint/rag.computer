@@ -10,103 +10,37 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  lint:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/setup-go@v6
         with:
-          enable-cache: true
-          cache-dependency-glob: api/uv.lock
+          go-version-file: go.mod
 
-      - name: Install dependencies
-        run: uv sync --dev
-        working-directory: api
+      - uses: pnpm/action-setup@v6
 
-      - name: Ruff check
-        run: uv run ruff check . && uv run ruff format --check .
-        working-directory: api
-
-      - name: Ruff check Python SDK
-        run: uv run ruff check ../sdks/python/src && uv run ruff format --check ../sdks/python/src
-        working-directory: api
-
-      - uses: ./.github/actions/setup-node-pnpm
-
-      - name: Biome check
-        run: pnpm exec biome check .
-
-  repo-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/setup-node@v7
         with:
-          enable-cache: true
-          cache-dependency-glob: api/uv.lock
-
-      - name: Install API dependencies
-        run: uv sync --dev
-        working-directory: api
-
-      - uses: ./.github/actions/setup-node-pnpm
-
-      - name: Run root check
-        run: pnpm check
-
-  sdk-typecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-node-pnpm
-      - name: Type check
-        run: pnpm typecheck
-        working-directory: sdks/typescript
-      - name: Build
-        run: pnpm build
-        working-directory: sdks/typescript
-
-  python-sdk-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            web/pnpm-lock.yaml
+            website/pnpm-lock.yaml
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
           cache-dependency-glob: sdks/python/uv.lock
 
-      - name: Install dependencies
-        run: uv sync
-        working-directory: sdks/python
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
 
-      - name: Build package
-        run: uv build
-        working-directory: sdks/python
-
-  website-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-node-pnpm
-      - name: Type check
-        run: pnpm typecheck
-        working-directory: website
-      - name: Build
-        run: pnpm build
-        working-directory: website
-
-  app-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-node-pnpm
-      - name: Type check
-        run: pnpm typecheck
-        working-directory: app
-      - name: Build
-        run: pnpm build
-        working-directory: app
+      - name: bin/ci
+        run: bin/ci

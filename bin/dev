@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+postgres_port="${BIGRAG_DEV_POSTGRES_PORT:-5432}"
+export BIGRAG_URL=http://localhost:3000
+export PORT=4001
+export BIGRAG_SECRET_KEY=development-secret-key-base-not-for-production
+export BIGRAG_SECRETS_KEY=ZGV2ZWxvcG1lbnQtc2VjcmV0cy1rZXktMzItYnl0ZXM=
+export BIGRAG_DOCLING_URL=http://127.0.0.1:5001
+
+up() {
+  local name=$1
+  shift
+  [ -n "$(docker ps --filter "name=^$name\$" --format '{{.Names}}')" ] ||
+    { [ -n "$(docker ps -a --filter "name=^$name\$" --format '{{.Names}}')" ] && docker start "$name" >/dev/null; } ||
+    docker run -d --name "$name" "$@" >/dev/null
+}
+
+if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
+  echo "bin/dev: bigRAG keeps its records in Postgres and converts documents with docling-serve, which bin/dev runs in Docker: start Docker" >&2
+  exit 1
+fi
+
+up bigrag-dev-postgres -p "127.0.0.1:$postgres_port:5432" -e POSTGRES_USER=bigrag -e POSTGRES_PASSWORD=bigrag -e POSTGRES_DB=bigrag \
+  -v bigrag-dev-postgres:/var/lib/postgresql pgvector/pgvector:1.0.0-pg18-trixie ||
+  { echo "bin/dev: couldn't start bigrag-dev-postgres" >&2; exit 1; }
+postgres_port="$(docker port bigrag-dev-postgres 5432/tcp | sed -n 's/^127\.0\.0\.1://p' | head -n 1)"
+export BIGRAG_DATABASE_URL="postgres://bigrag:bigrag@127.0.0.1:${postgres_port}/bigrag?sslmode=disable"
+
+up bigrag-dev-docling -p 127.0.0.1:5001:5001 quay.io/docling-project/docling-serve-cpu:v1.43.0 ||
+  { echo "bin/dev: couldn't start bigrag-dev-docling" >&2; exit 1; }
+
+pids=()
+# shellcheck disable=SC2329
+stop() {
+  trap - INT TERM EXIT
+  for pid in "${pids[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  wait
+}
+trap stop EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+set -m
+(cd "$root" && exec go run ./server) &
+pids+=($!)
+if [ -f "$root/web/package.json" ]; then
+  (cd "$root/web" && exec pnpm dev) &
+  pids+=($!)
+fi
+set +m
+
+while true; do
+  for pid in "${pids[@]}"; do
+    kill -0 "$pid" 2>/dev/null || break 2
+  done
+  sleep 1
+done
+status=0
+for pid in "${pids[@]}"; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    wait "$pid" || status=$?
+    break
+  fi
+done
+exit "$status"

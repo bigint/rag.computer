@@ -2,426 +2,190 @@
 
 # bigRAG
 
-**Open-source, self-hostable RAG platform with Turbopuffer-backed search.**
+**Open-source, self-hostable RAG platform on Postgres.**
 
-Upload documents, auto-chunk, embed, and retrieve through semantic, keyword, and hybrid search — all behind one clean REST API.
+Upload documents, and bigRAG converts, chunks, embeds and indexes them, then retrieves through semantic, keyword
+and hybrid search, behind one REST API, an admin UI and MCP.
 
+[![CI](https://github.com/bigint/rag.computer/actions/workflows/ci.yml/badge.svg)](https://github.com/bigint/rag.computer/actions/workflows/ci.yml)
 [![PyPI version](https://img.shields.io/pypi/v/bigrag?style=flat-square&logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/bigrag/)
 [![npm version](https://img.shields.io/npm/v/%40bigrag%2Fclient?style=flat-square&logo=npm&logoColor=white&label=npm)](https://www.npmjs.com/package/@bigrag/client)
-[![Docker image](https://img.shields.io/docker/v/yoginth/bigrag-api?style=flat-square&logo=docker&logoColor=white&label=Docker&sort=semver)](https://hub.docker.com/r/yoginth/bigrag-api)
+[![Docker image](https://img.shields.io/docker/v/yoginth/bigrag?style=flat-square&logo=docker&logoColor=white&label=Docker&sort=semver)](https://hub.docker.com/r/yoginth/bigrag)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/bigint/rag.computer?style=flat-square&logo=github&label=Stars)](https://github.com/bigint/rag.computer)
 
-[Quick Start](#quick-start) · [Architecture](#architecture) · [API Reference](#api-reference) · [SDKs](#sdks) · [MCP Server](#mcp-server) · [Configuration](#configuration)
+[Docs](https://rag.computer/docs) · [Quick start](#quick-start) · [Architecture](#architecture) · [SDKs](#sdks) · [MCP](#mcp) · [Development](#development)
 
 </div>
 
----
+## What it does
 
-## Features
+- **Ingestion**: PDF, DOCX, PPTX, XLSX, HTML, images and more through [docling-serve](https://github.com/docling-project/docling-serve); text, Markdown, CSV, TSV, JSON and XML read directly.
+- **Postgres only**: vectors in [pgvector](https://github.com/pgvector/pgvector) (`halfvec`, HNSW), keyword search with Postgres full-text search, queues in tables. No Redis, no separate vector database.
+- **Search**: semantic, keyword and hybrid (reciprocal rank fusion), metadata filters, Cohere reranking, multi-collection and batch queries.
+- **Embedding providers**: OpenAI, OpenAI-compatible gateways, Cohere and Voyage, with reusable presets.
+- **Chat**: grounded, streaming answers with citations from OpenAI or OpenAI-compatible models.
+- **Connectors**: mirror S3 or R2 prefixes, on demand or on a schedule.
+- **Webhooks**: HMAC-signed, retried deliveries with replay.
+- **Evaluation**: recall@k, MRR and nDCG against a golden set.
+- **Access control**: admin accounts with session cookies, scoped `bigrag_sk_…` API keys, keys pinned to one collection, audit and access logs.
+- **Secrets sealed at rest**: provider keys, webhook secrets and connector credentials are sealed with AES-256-GCM.
+- **Live UI**: the admin UI updates over a WebSocket as documents move through ingestion.
+- **One binary**: the Go server serves the API, the admin UI, MCP and the background workers.
 
-- **Document ingestion** — PDF, DOCX, PPTX, HTML, Markdown, images, and more via [Docling](https://github.com/DS4SD/docling)
-- **Embedding providers** — OpenAI, OpenAI-compatible gateways, Cohere, and Voyage
-- **Embedding presets** — save named provider/model configs once, reuse across collections
-- **Turbopuffer search** — vectors, chunk text, metadata filters, BM25 keyword search, and hybrid retrieval via [Turbopuffer](https://turbopuffer.com)
-- **Namespace isolation** — each collection maps to a Turbopuffer namespace for scoped writes, exports, truncation, and deletion
-- **Reranking** — Cohere reranking for improved result relevance
-- **Multi-collection queries** — search across collections in a single request
-- **Generated chat** — stateless backend-grounded playground chat with streaming and citations
-- **Batch operations** — bulk upload, delete, status checks, and queries
-- **S3/R2 connector** — mirror bucket prefixes with manual or scheduled sync
-- **Status polling** — REST endpoints for document and batch processing status
-- **Auth, audit, scopes** — admin accounts, session cookies, scoped `bigrag_sk_…` API keys, and full audit/access logs
-- **Metadata controls** — per-collection metadata schemas, file validation, and content-hash deduplication at ingest
-- **Retrieval evaluation runner** — ship recall@k / MRR / nDCG regressions against a golden set
-- **Analytics** — per-collection query analytics and platform-wide stats
-- **Webhooks** — HMAC-signed delivery, retries, circuit breaker, admin replay
-- **Encrypted sensitive caches at rest** — provider API keys, webhook secrets, embedding-cache rows, and Redis cache payloads sealed with Fernet (`BIGRAG_MASTER_KEY`)
-- **Self-hostable** — single `docker compose up` to run everything
-- **Clients** — [TypeScript](sdks/typescript) and [Python](sdks/python) SDKs plus an [MCP server](#mcp-server) for Claude Desktop, Cursor, and any MCP-aware runtime
-
-## Quick Start
+## Quick start
 
 ```bash
+cp .env.example .env
+sed -i.bak "s|^BIGRAG_SECRET_KEY=.*|BIGRAG_SECRET_KEY=$(openssl rand -hex 64)|; s|^BIGRAG_SECRETS_KEY=.*|BIGRAG_SECRETS_KEY=$(openssl rand -base64 32)|" .env
 docker compose up -d
+docker compose exec bigrag bigrag setup-code
 ```
 
-This starts the bigRAG API, worker, admin UI, Postgres, and Redis. Open **[localhost:3000](http://localhost:3000)** for the admin UI or **[localhost:4000/docs](http://localhost:4000/docs)** for the interactive API docs.
+This starts bigRAG, Postgres with pgvector and docling-serve. Open [localhost:4000](http://localhost:4000), enter the
+setup code, create the first admin account and add an embedding provider. Keep `BIGRAG_SECRETS_KEY`: provider keys and
+secrets sealed with it can't be read without it.
 
-> [!IMPORTANT]
-> Configure Turbopuffer from onboarding before ingesting or querying collections.
-
-Once Turbopuffer is configured, create the first admin and mint an API key for HTTP clients:
+Then mint an API key under **API keys** and call the API:
 
 ```bash
-export BASE="http://localhost:4000"
+export BASE=http://localhost:4000 BIGRAG_API_KEY=bigrag_sk_...
 
-curl -X POST "$BASE/v1/auth/setup" \
-  -H "Content-Type: application/json" \
-  -c cookies.txt \
-  -d '{"email": "admin@example.com", "password": "a-strong-password", "display_name": "Admin"}'
-
-export BIGRAG_API_KEY=$(curl -s -X POST "$BASE/v1/admin/api-keys" \
-  -b cookies.txt \
-  -H "Content-Type: application/json" \
-  -d '{"name": "local-dev", "scopes": ["*:*"]}' | jq -r .key)
-
-# Create a collection
 curl -X POST "$BASE/v1/collections" \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "docs", "embedding_api_key": "sk-..."}'
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "docs", "embedding_provider": "openai", "embedding_model": "text-embedding-3-small", "embedding_api_key": "sk-..."}'
 
-# Upload a document
 curl -X POST "$BASE/v1/collections/docs/documents" \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "file=@paper.pdf"
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -F "file=@paper.pdf"
 
-# Query
 curl -X POST "$BASE/v1/collections/docs/query" \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query": "What are the main findings?"}'
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query": "What are the main findings?", "search_mode": "hybrid"}'
 ```
 
-### Development
+To ingest in a separate process, start the worker profile: `docker compose --profile worker up -d`.
 
-```bash
-./dev.sh  # starts Postgres, Redis, the API with hot reload, and the worker
-```
-
-### Docker Images
-
-```bash
-docker pull yoginth/bigrag-api:latest
-docker pull yoginth/bigrag-ui:latest
-```
-
-Release artifacts use CalVer (`YYYY.M.D`). Docker publishes `latest` for quick starts; pin a dated tag from the release you deploy in production.
+The image is `yoginth/bigrag` for `linux/amd64` and `linux/arm64`. Deploying to Railway is described in
+[`railway/`](railway/README.md).
 
 ## Architecture
 
 ```mermaid
 graph TD
-    MCP([MCP client<br/>Claude / Cursor]) -->|bigrag-mcp| API
-    AdminUI([Admin UI]) -->|session cookie| API
-    SDK([TS / Python SDK]) -->|bigrag_sk_… key| API
-    Curl([curl / any HTTP client]) -->|bigrag_sk_… key| API
+    UI([Admin UI]) -->|session cookie, /live| Server
+    SDK([TypeScript / Python SDK, curl]) -->|bigrag_sk_ key| Server
+    MCP([MCP client]) -->|/mcp or bigrag mcp| Server
 
-    API[bigRAG API<br/>Python / FastAPI]
+    Server[bigrag serve<br/>Go: API, web app, MCP, workers]
+    Worker[bigrag worker<br/>optional, more ingestion]
 
-    API --> Auth[Auth, scopes, audit]
-    API --> Collections[Collections]
-    API --> Documents[Documents]
-    API --> Query[Query]
-    API --> Chat[Chat]
-    API --> Webhooks[Webhooks]
-
-    Documents -->|stage ingestion files| Storage[(Temporary staging<br/>Local disk)]
-    Documents -->|sync object prefixes| S3[S3 / R2<br/>bucket prefix mirror]
-    Documents -->|enqueue| Redis[(Redis<br/>Job queue + event bus)]
-    Redis -->|process| Worker[Ingestion worker]
-
-    Worker -->|parse| Docling[Docling<br/>PDF, DOCX, HTML, Images]
-    Worker -->|embed| Embedding[Embedding provider<br/>OpenAI / compatible / Cohere / Voyage]
-    Worker -->|store vectors + text| Vectors[(Turbopuffer)]
-
-    Query -->|search| Vectors
-    Query -->|embed query| Embedding
-    Query -->|rerank| Reranker[Cohere Rerank]
-    Chat -->|retrieve context| Query
-    Chat -->|generate answer| LLM[Chat provider<br/>OpenAI / compatible]
-
-    Auth --> Postgres
-    Collections --> Postgres[(Postgres<br/>Metadata + audit + deliveries)]
-    Documents --> Postgres
-    Webhooks --> Postgres
+    Server --> Postgres[(Postgres 18 + pgvector<br/>records, chunks, queues)]
+    Worker --> Postgres
+    Server -->|convert| Docling[docling-serve]
+    Worker -->|convert| Docling
+    Server -->|embed, rerank, chat| Providers[OpenAI / compatible / Cohere / Voyage]
+    Worker -->|embed| Providers
+    Server -->|stage uploads| Staging[(Disk or S3)]
+    Worker --> Staging
+    Server -->|sync| Buckets[S3 / R2 connectors]
+    Server -->|deliver| Hooks[Webhook receivers]
 ```
 
-## API Reference
+Each collection keeps its chunks in its own Postgres table with an HNSW index on `halfvec` embeddings and a GIN index
+for full-text search. Documents are their own queue: workers claim them with `FOR UPDATE SKIP LOCKED` and are woken
+by `LISTEN/NOTIFY`. One process at a time leads the periodic jobs (lease reaping, connector schedules, retention).
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| **Health** | | |
-| `GET` | `/health` | Liveness check |
-| `GET` | `/health/ready` | Readiness check (all dependencies) |
-| **Auth** | | |
-| `GET` | `/v1/auth/setup-status` | First-run setup status |
-| `POST` | `/v1/auth/setup` | Create first admin |
-| `POST` | `/v1/auth/login` | Session login |
-| `POST` | `/v1/auth/logout` | Revoke current session |
-| `POST` | `/v1/auth/logout-all` | Revoke all sessions for user |
-| `GET` | `/v1/auth/me` | Current session |
-| `GET` | `/v1/auth/whoami` | Current principal, auth method, scopes, and collection pin |
-| `POST` | `/v1/auth/password` | Change password |
-| `GET`/`PUT` | `/v1/auth/preferences` | Per-user admin UI preferences |
-| **Collections** | | |
-| `POST` | `/v1/collections` | Create collection |
-| `GET` | `/v1/collections` | List collections |
-| `GET` | `/v1/collections/{name}` | Get collection |
-| `PUT` | `/v1/collections/{name}` | Update collection |
-| `DELETE` | `/v1/collections/{name}` | Delete collection |
-| `GET` | `/v1/collections/{name}/stats` | Collection stats |
-| `POST` | `/v1/collections/{name}/truncate` | Delete all documents, keep the collection |
-| **Documents** | | |
-| `POST` | `/v1/collections/{name}/documents` | Upload document |
-| `GET` | `/v1/collections/{name}/documents` | List documents |
-| `GET` | `/v1/collections/{name}/documents/{id}` | Get document |
-| `DELETE` | `/v1/collections/{name}/documents/{id}` | Delete document |
-| `GET` | `/v1/collections/{name}/documents/{id}/chunks` | Get document chunks |
-| `POST` | `/v1/collections/{name}/documents/batch/upload` | Batch upload (up to 100) |
-| `POST` | `/v1/collections/{name}/documents/batch/status` | Batch status check |
-| `POST` | `/v1/collections/{name}/documents/batch/get` | Batch get documents |
-| `POST` | `/v1/collections/{name}/documents/batch/delete` | Batch delete |
-| `GET` | `/v1/documents/{id}` | Cross-collection document lookup |
-| `GET` | `/v1/documents/{id}/chunks` | Cross-collection chunks lookup |
-| **Connectors** | | |
-| `GET`/`POST` | `/v1/connectors/s3/sources` | List or create S3/R2 prefix sources |
-| `PATCH`/`DELETE` | `/v1/connectors/s3/sources/{id}` | Update or remove an S3/R2 source |
-| `POST` | `/v1/connectors/s3/sources/{id}/sync` | Manual S3/R2 resync |
-| `GET` | `/v1/connectors/s3/sync-jobs` | S3/R2 sync job history |
-| **Chat** | | |
-| `POST` | `/v1/chat` | Create a stateless chat turn |
-| **Query** | | |
-| `POST` | `/v1/collections/{name}/query` | Query collection |
-| `POST` | `/v1/query` | Multi-collection query |
-| `POST` | `/v1/batch/query` | Batch query |
-| **Vectors** | | |
-| `POST` | `/v1/collections/{name}/vectors/upsert` | Upsert raw vectors |
-| `POST` | `/v1/collections/{name}/vectors/delete` | Delete vectors by ID |
-| **Evaluation** | | |
-| `POST` | `/v1/evaluation` | Run a golden-set eval (recall@k, MRR, nDCG) |
-| **Webhooks (admin)** | | |
-| `GET`/`POST` | `/v1/admin/webhooks` | List / create webhooks |
-| `GET`/`PUT`/`DELETE` | `/v1/admin/webhooks/{id}` | Manage a webhook |
-| `POST` | `/v1/admin/webhooks/{id}/test` | Fire a test delivery |
-| `GET` | `/v1/admin/webhooks/{id}/deliveries` | Delivery history |
-| `POST` | `/v1/admin/webhooks/{id}/deliveries/{did}/replay` | Replay a past delivery |
-| **Admin** | | |
-| `GET`/`POST` | `/v1/admin/users` | Manage admin accounts |
-| `PATCH`/`DELETE` | `/v1/admin/users/{id}` | Update or delete an admin/member account |
-| `GET`/`POST` | `/v1/admin/api-keys` | Mint `bigrag_sk_…` API keys with scopes |
-| `PATCH`/`DELETE` | `/v1/admin/api-keys/{id}` | Update, disable, or delete an API key |
-| `GET` | `/v1/admin/audit` | Audit log |
-| `GET` | `/v1/admin/access/overview` | Access-log rollup |
-| `GET` | `/v1/admin/access/logs` | RAG access logs |
-| `GET`/`POST` | `/v1/admin/embedding-presets` | Saved embedding provider configs |
-| `PATCH`/`DELETE` | `/v1/admin/embedding-presets/{id}` | Update or delete an embedding preset |
-| `GET`/`POST` | `/v1/admin/mcp-servers` | Manage MCP server credentials |
-| `PATCH`/`DELETE` | `/v1/admin/mcp-servers/{id}` | Update or delete an MCP server |
-| `POST` | `/v1/admin/mcp-servers/{id}/rotate` | Rotate an MCP server credential |
-| `GET` | `/v1/stats` | Platform stats |
-| `GET` | `/v1/usage` | Usage analytics |
-| `GET` | `/v1/embeddings/models` | List embedding models |
-| `GET` | `/v1/collections/{name}/analytics` | Collection analytics |
+## Configuration
 
-Full interactive docs at `/docs` (Swagger UI) when running.
+bigRAG reads its environment only. The full list, with the runtime settings you change in the UI, is in the
+[configuration docs](https://rag.computer/docs/getting-started/configuration).
 
-## Embedding Models
-
-| Provider | Model | Dimensions |
-|----------|-------|------------|
-| openai | `text-embedding-3-small` (default) | 1536 |
-| openai | `text-embedding-3-large` | 3072 |
-| cohere | `embed-english-v3.0` | 1024 |
-| cohere | `embed-multilingual-v3.0` | 1024 |
-| cohere | `embed-english-light-v3.0` | 384 |
-| cohere | `embed-multilingual-light-v3.0` | 384 |
-| voyage | `voyage-3-large` | 1024 |
-| voyage | `voyage-3.5` | 1024 |
-| voyage | `voyage-3.5-lite` | 1024 |
-| voyage | `voyage-code-3` | 1024 |
-| voyage | `voyage-finance-2` | 1024 |
-| voyage | `voyage-law-2` | 1024 |
-| openai_compatible | custom model at `embedding_base_url` | custom |
+| Variable | Default | Meaning |
+|---|---|---|
+| `BIGRAG_URL` | required | The address bigRAG is reached at. Requests for other hosts are refused. |
+| `BIGRAG_SECRET_KEY` | required | At least 32 bytes; derives the first-run setup code. |
+| `BIGRAG_SECRETS_KEY` | required | Base64 of 32 random bytes; seals provider keys and secrets. |
+| `BIGRAG_DATABASE_URL` | `postgres://bigrag:bigrag@localhost:5432/bigrag?sslmode=disable` | Postgres 18 with pgvector. |
+| `PORT` | `4000` | HTTP port. |
+| `BIGRAG_WEB_DIR` | unset | The built admin UI; unset serves the API only. The image sets it. |
+| `BIGRAG_LOG` | `info` | Log level. |
+| `BIGRAG_DOCLING_URL` | `http://localhost:5001` | docling-serve. |
+| `BIGRAG_DOCLING_API_KEY` | unset | Sent to docling-serve as `X-Api-Key`. |
+| `BIGRAG_UPLOAD_DIR` | `./data/uploads` | Where uploads wait for ingestion. |
+| `BIGRAG_STORAGE_S3_*` | unset | Stage uploads in S3 or R2 instead: `BUCKET`, `ENDPOINT`, `REGION`, `PREFIX`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `FORCE_PATH_STYLE`. |
+| `BIGRAG_EMBEDDING_API_KEY`, `BIGRAG_CHAT_API_KEY` | unset | Fallback provider keys. |
+| `BIGRAG_WORKERS` | `4` | Documents one process ingests at once. |
+| `BIGRAG_VERSION` | `dev` | The version shown in the UI. The image sets it. |
 
 ## SDKs
 
-### TypeScript
-
 ```bash
 npm install @bigrag/client
+pip install bigrag
 ```
 
-Published npm releases use CalVer, for example `@bigrag/client@2026.5.23`.
-
-```typescript
+```ts
 import { BigRAG } from "@bigrag/client";
 
-const client = new BigRAG({ apiKey: "your-key", baseUrl: "http://localhost:4000" });
-
-// Upload a document
-const doc = await client.documents.upload("docs", new File([pdf], "paper.pdf"));
-
-// Poll processing status
-let current = doc;
-while (current.status === "pending" || current.status === "processing") {
-  await new Promise((resolve) => setTimeout(resolve, 2000));
-  current = await client.documents.get("docs", doc.id);
-  console.log(current.progress?.message ?? current.status, current.progress?.progress ?? 0);
-}
-
-// Query
-const { results } = await client.queries.query("docs", { query: "What is RAG?" });
-```
-
-### Python
-
-```bash
-pip install bigrag==2026.5.23
+const client = new BigRAG({ baseUrl: "http://localhost:4000", apiKey: process.env.BIGRAG_API_KEY });
+const results = await client.queries.query("docs", { query: "What are the main findings?" });
 ```
 
 ```python
+import asyncio
+
 from bigrag import BigRAG
 
-client = BigRAG(api_key="your-key", base_url="http://localhost:4000")
 
-# Upload a document
-doc = await client.documents.upload("docs", "/path/to/paper.pdf")
+async def main() -> None:
+    async with BigRAG(base_url="http://localhost:4000", api_key="bigrag_sk_...") as client:
+        results = await client.queries.query("docs", {"query": "What are the main findings?"})
 
-# Query
-result = await client.queries.query("docs", {"query": "What is RAG?"})
+
+asyncio.run(main())
 ```
 
-## MCP Server
+See the [TypeScript](https://rag.computer/docs/sdks/typescript) and [Python](https://rag.computer/docs/sdks/python) docs.
 
-Expose bigRAG to Claude Desktop, Cursor, and any MCP-aware runtime:
+## MCP
 
-```bash
-BIGRAG_URL=https://bigrag.example.com \
-BIGRAG_API_KEY=bigrag_sk_... \
-bigrag-mcp
-```
-
-Drop this into `claude_desktop_config.json`:
+bigRAG serves MCP over streamable HTTP at `/mcp` with an API key as the bearer token. For clients that only speak
+stdio, `bigrag mcp` proxies to a running server:
 
 ```json
 {
   "mcpServers": {
     "bigrag": {
-      "command": "bigrag-mcp",
-      "env": {
-        "BIGRAG_URL": "https://bigrag.example.com",
-        "BIGRAG_API_KEY": "bigrag_sk_..."
-      }
+      "command": "bigrag",
+      "args": ["mcp", "--url", "https://bigrag.example.com"],
+      "env": { "BIGRAG_API_KEY": "bigrag_sk_..." }
     }
   }
 }
 ```
 
-Full-workspace keys expose 8 tools — `list_collections`, `get_collection`, `get_collection_stats`, `query`, `multi_collection_query`, `list_documents`, `get_document`, `get_document_chunks`. Collection-pinned keys see 6 (no `list_collections` or `multi_collection_query`). See [docs/sdks/mcp](website/content/docs/sdks/mcp.mdx) for details.
+Unscoped keys see 8 tools; keys pinned to a collection see 6. See the [MCP docs](https://rag.computer/docs/sdks/mcp).
 
-## Configuration
+## Development
 
-Bootstrap settings use the `BIGRAG_` prefix as environment variables, or configure them in `bigrag.toml`. Backend logging defaults to `info` / `text` — use `BIGRAG_LOG_FORMAT=json` for production log collection. Turbopuffer is configured from the admin UI and stored in Postgres alongside the other instance settings.
+```bash
+bin/setup   # Go modules and the packages of web/, website/ and the TypeScript SDK
+bin/dev     # Postgres and docling-serve in Docker, Go on :4001, the admin UI on http://localhost:3000
+bin/ci      # everything CI runs
+```
 
-#### Server
+| Path | What |
+|---|---|
+| `server/` | The Go server, one binary: `bigrag` |
+| `web/` | The admin UI: Vite, React, TanStack Router and Query, Tailwind |
+| `website/` | The docs site: TanStack Start and Fumadocs, content in `website/content/docs` |
+| `sdks/typescript/` | `@bigrag/client` |
+| `sdks/python/` | `bigrag` |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_PORT` | Server port | `4000` |
-| `BIGRAG_HOST` | Bind address | `127.0.0.1` |
-| `BIGRAG_WORKERS` | API worker processes | `1` |
-| `BIGRAG_ENV` | `dev` or `prod` (prod enables startup safety checks) | `dev` |
-| `BIGRAG_LOG_LEVEL` | Backend log level: `debug`, `info`, `warning`, or `error` | `info` |
-| `BIGRAG_LOG_FORMAT` | Backend log renderer: `text` or `json` | `text` |
-| `BIGRAG_CORS_ORIGINS` | JSON array of allowed browser origins | `[]` |
-| `BIGRAG_TRUSTED_PROXIES` | JSON array of trusted proxy CIDRs used to honor `X-Forwarded-For` for audit and access logs | `[]` |
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [STYLEGUIDE.md](STYLEGUIDE.md).
 
-#### Database & Redis
+## Security
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_DATABASE_URL` | Postgres URL (`postgres:5432` inside docker-compose, `localhost:5432` for bare-metal dev) | `postgres://bigrag:bigrag@localhost:5432/bigrag?sslmode=disable` |
-| `BIGRAG_DB_POOL_MIN` | Min Postgres pool size | `5` |
-| `BIGRAG_DB_POOL_MAX` | Max Postgres pool size | `20` |
-| `BIGRAG_MIGRATION_TIMEOUT_SECONDS` | Startup migration check timeout (`0` disables the timeout) | `60` |
-| `BIGRAG_REDIS_URL` | Redis URL | `redis://localhost:6379/0` |
-
-#### Sessions & Auth
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_SESSION_EXPIRY_HOURS` | Session cookie lifetime | `168` |
-| `BIGRAG_SESSION_COOKIE_NAME` | Session cookie name | `bigrag_session` |
-| `BIGRAG_SESSION_COOKIE_SECURE` | HTTPS-only session cookies | `true` |
-| `BIGRAG_SESSION_COOKIE_SAMESITE` | Session cookie SameSite policy | `lax` |
-| `BIGRAG_SESSION_COOKIE_DOMAIN` | Optional session cookie domain | — |
-| `BIGRAG_AUTH_PRINCIPAL_CACHE_TTL` | Principal cache TTL in seconds | `60` |
-
-> [!TIP]
-> `./dev.sh` and the default Docker Compose setup allow the local admin UI origin `http://localhost:3000`. For production, set `BIGRAG_CORS_ORIGINS` to the exact admin UI origin. Cross-site admin UI deployments also need `BIGRAG_SESSION_COOKIE_SECURE=true` and usually `BIGRAG_SESSION_COOKIE_SAMESITE=none`.
-
-#### Embedding
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_EMBEDDING_API_KEY` | Default embedding API key | — |
-| `BIGRAG_EMBEDDING_PROVIDER` | Default embedding provider | `openai` |
-| `BIGRAG_EMBEDDING_MODEL` | Default embedding model | `text-embedding-3-small` |
-| `BIGRAG_EMBEDDING_DIMENSION` | Default embedding vector dimension | `1536` |
-| `BIGRAG_EMBEDDING_BASE_URL` | Base URL for OpenAI-compatible embedding endpoints | — |
-| `BIGRAG_EMBEDDING_CONCURRENCY` | Max concurrent embedding requests | `8` |
-| `BIGRAG_ALLOWED_EMBEDDING_BASE_URLS` | JSON allow-list for embedding base URLs | `[]` |
-| `BIGRAG_ALLOW_PRIVATE_EMBEDDING_BASE_URLS` | Allow private-network embedding endpoints | `false` |
-
-#### Chat
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_CHAT_PROVIDER` | Chat provider | `openai` |
-| `BIGRAG_CHAT_MODEL` | Default chat model | `gpt-4.1` |
-| `BIGRAG_CHAT_BASE_URL` | Base URL for OpenAI-compatible chat endpoints | — |
-| `BIGRAG_CHAT_TEMPERATURE` | Default chat temperature | `0.2` |
-| `BIGRAG_CHAT_MAX_CONTEXT_CHARS` | Max retrieved-context characters per chat call | `120000` |
-| `BIGRAG_ALLOWED_CHAT_BASE_URLS` | JSON allow-list for chat base URLs | `[]` |
-| `BIGRAG_ALLOW_PRIVATE_CHAT_BASE_URLS` | Allow private-network chat endpoints | `false` |
-
-#### Security
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_MASTER_KEY` | Fernet key that encrypts provider credentials, embedding cache rows, and Redis cache payloads (required in `prod`) | — |
-| `BIGRAG_MASTER_KEY_PREVIOUS` | JSON array of old Fernet keys for staged rotation | `[]` |
-
-#### Ingestion & Uploads
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_UPLOAD_DIR` | Local ingestion staging directory | `./data/uploads` |
-| `BIGRAG_MAX_UPLOAD_SIZE_MB` | Max single-file upload size | `64` |
-| `BIGRAG_MAX_BATCH_UPLOAD_SIZE_MB` | Max total batch-upload size | `128` |
-| `BIGRAG_INGESTION_BATCH_SIZE` | Vectors per embedding batch | `128` |
-| `BIGRAG_CONVERSION_TIMEOUT` | Docling conversion timeout in seconds | `300` |
-| `BIGRAG_CONVERSION_PDF_OCR_ENABLED` | Enable OCR for scanned PDFs | `true` |
-| `BIGRAG_QUEUE_MAX_DEPTH` | Max pending jobs in the ingestion queue | `10000` |
-
-#### Caching
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_COLLECTION_CACHE_TTL` | Collection metadata cache TTL in seconds | `30` |
-| `BIGRAG_QUERY_EMBEDDING_CACHE_TTL` | Query embedding cache TTL in seconds | `300` |
-| `BIGRAG_QUERY_RESULT_CACHE_TTL` | Exact query-result cache TTL in seconds | `30` |
-| `BIGRAG_EMBEDDING_CACHE_MODE` | Persistent chunk embedding cache mode (`encrypted` or `disabled`) | `encrypted` |
-| `BIGRAG_EMBEDDING_CACHE_RETENTION_DAYS` | Days to keep persistent embedding-cache rows after last use | `30` |
-
-#### Webhooks
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_WEBHOOK_DELIVERY_TIMEOUT` | Webhook HTTP timeout in seconds | `10` |
-| `BIGRAG_WEBHOOK_RETRY_DELAYS` | JSON array of webhook retry delays in seconds | `[10,30,90]` |
-| `BIGRAG_WEBHOOK_MAX_COUNT` | Max configured webhooks | `50` |
-| `BIGRAG_ALLOW_LOCAL_WEBHOOKS` | Allow webhook URLs on private/local networks | `false` |
-
-## Supported Formats
-
-PDF, DOCX, PPTX, XLSX, HTML, Markdown, CSV, TSV, XML, JSON, PNG, JPG, TIFF, BMP, GIF — text PDFs are extracted directly, while scanned PDFs and other rich formats are powered by [Docling](https://github.com/DS4SD/docling). Scanned-PDF OCR is enabled by default.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines.
+Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
 ## Sponsor
 
