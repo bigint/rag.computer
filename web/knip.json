@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": ["routes/**/*.tsx", "components/**/*.{ts,tsx}", "lib/**/*.ts"],
+  "ignore": ["routeTree.gen.ts"],
+  "ignoreBinaries": ["go"],
+  "ignoreIssues": {
+    "lib/api/types.ts": ["exports", "types"]
+  }
+}
