@@ -1,221 +1,267 @@
 ---
 title: TypeScript SDK
-description: TypeScript client for Node.js, browsers, Deno, Bun, and edge runtimes.
+description: "@bigrag/client, the TypeScript client for Node.js, browsers, Deno, Bun and edge runtimes."
 ---
 
-import { Tabs, Tab } from "fumadocs-ui/components/tabs";
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordions, Accordion } from "fumadocs-ui/components/accordion";
+`@bigrag/client` wraps the REST API with typed methods. It has no dependencies and runs on Node.js 18 or later, in browsers, Deno, Bun and edge runtimes.
 
-## Installation
+## Install
 
 ```bash
 npm install @bigrag/client
 ```
 
-Works in Node.js 18+, browsers, Deno, Bun, and edge runtimes.
-Published npm releases use CalVer (`YYYY.M.D`), for example `@bigrag/client@2026.5.23`.
+Releases use CalVer, such as `@bigrag/client@2026.5.23`.
 
-Browser applications that only need SDK error classes and shared response types can import the browser-safe subpath:
-
-```typescript
-import { APIError, type Document } from "@bigrag/client/browser";
-```
-
-The main `@bigrag/client` entry includes Node file-path upload support. Use the `/browser` subpath for admin UI code or other browser bundles that should not load Node upload helpers.
-
-## Quick Start
+## Quick start
 
 ```typescript
 import { BigRAG } from "@bigrag/client";
 
 const client = new BigRAG({
-  apiKey: process.env.BIGRAG_API_KEY!, // bigrag_sk_... minted via /v1/admin/api-keys
+  apiKey: process.env.BIGRAG_API_KEY,
   baseUrl: "http://localhost:4000",
 });
 
-// Create a collection
-const collection = await client.collections.create({
-  name: "knowledge_base",
-  description: "Company docs",
-  chunk_size: 512,
+await client.collections.create({
+  name: "handbook",
+  embedding_provider: "openai",
+  embedding_model: "text-embedding-3-small",
+  embedding_api_key: process.env.OPENAI_API_KEY,
 });
 
-// Upload a document
-const doc = await client.documents.upload("knowledge_base", file);
+const doc = await client.documents.upload("handbook", { path: "./handbook.pdf" }, { team: "people" });
 
-// Poll processing status
 let current = doc;
 while (current.status === "pending" || current.status === "processing") {
   await new Promise((resolve) => setTimeout(resolve, 2000));
-  current = await client.documents.get("knowledge_base", doc.id);
-  console.log(current.progress?.message ?? current.status);
+  current = await client.documents.get("handbook", doc.id);
 }
 
-// Query
-const { results } = await client.queries.query("knowledge_base", {
-  query: "What is the PTO policy?",
+const { results } = await client.queries.query("handbook", {
+  query: "How many days of leave do I get?",
+  search_mode: "hybrid",
   top_k: 5,
 });
 ```
 
-The client follows a Stripe-style **resource namespace** layout: `client.collections`, `client.documents`, `client.chat`, `client.queries`, `client.vectors`, `client.webhooks`, `client.auth`, `client.admin`, `client.connectors`, and `client.evaluations`.
+Methods are grouped by resource: `client.collections`, `client.documents`, `client.queries`, `client.vectors`, `client.chat`, `client.evaluations`, `client.webhooks`, `client.connectors`, `client.auth` and `client.admin`.
 
-## Configuration
+## Options
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `apiKey` | `BIGRAG_API_KEY` env var | `bigrag_sk_…` key minted at [`/v1/admin/api-keys`](/docs/api-reference/api-keys). Omit for session-cookie auth (browser contexts). |
-| `baseUrl` | `http://localhost:4000` | bigRAG server URL |
-| `timeout` | `120000` | Request timeout in ms |
-| `maxRetries` | `2` | Max retries on 5xx, infrastructure 429 responses, network errors |
-| `fetch` | `globalThis.fetch` | Custom fetch implementation |
-| `autoIdempotencyKey` | `true` | Adds an `Idempotency-Key` to mutating requests unless an explicit key is supplied or disabled |
+| Option | Default | What it does |
+| --- | --- | --- |
+| `apiKey` | `BIGRAG_API_KEY` from the environment | A `bigrag_sk_…` key, sent as `Authorization: Bearer`. Leave it out in a browser that is signed in to bigRAG. |
+| `baseUrl` | `http://localhost:4000` | The bigRAG server. |
+| `timeout` | `120000` | Milliseconds per attempt. |
+| `maxRetries` | `2` | Retries after the first attempt. See [Retries](#retries). |
+| `fetch` | `globalThis.fetch` | A custom `fetch`. |
+| `autoIdempotencyKey` | `true` | Send a random `Idempotency-Key` with every `POST`, `PUT`, `PATCH` and `DELETE`. |
+
+### Browser bundles
+
+The main entry can read files from disk on Node. For browser code that only needs the error classes and types, import the `/browser` subpath, which loads no Node modules:
+
+```typescript
+import { APIError, type Document } from "@bigrag/client/browser";
+```
 
 ## Collections
 
 ```typescript
-client.collections.list({ name?, limit?, offset? })
-client.collections.listAll({ name?, limit? })  // AsyncGenerator that pages through every collection
+client.collections.list({ name?, limit?, offset?, cursor?, include_total? })
+client.collections.listAll({ name?, limit? })
+client.collections.get(name)
 client.collections.create({
   name,
   description?,
   embedding_preset_id?,
-  embedding_provider?,      // "openai" | "cohere" | "voyage" | "openai_compatible"
-  embedding_model?,
-  embedding_api_key?,
-  embedding_base_url?,
+  embedding_provider?, embedding_model?, embedding_api_key?, embedding_base_url?,
   dimension?,
-  chunk_size?, chunk_overlap?, chunk_strategy?,    // "paragraph" | "recursive"
-  tenant_field?,            // metadata key required for tenant filtering
-  metadata_schema?,         // JSON Schema
+  chunk_size?, chunk_overlap?, chunk_strategy?,
+  tenant_field?, metadata_schema?, metadata?,
   reranking_enabled?, reranking_model?, reranking_api_key?,
   multimodal_enabled?, multimodal_enrichment_enabled?,
   default_top_k?, default_min_score?, default_search_mode?,
-  metadata?,
 })
-client.collections.get(name)
-client.collections.stats(name)
 client.collections.update(name, {
-  description?, metadata?, embedding_api_key?,
-  chunk_strategy?, metadata_schema?,
+  description?, metadata?, embedding_api_key?, chunk_strategy?, metadata_schema?,
   reranking_enabled?, reranking_model?, reranking_api_key?,
   multimodal_enabled?, multimodal_enrichment_enabled?,
   default_top_k?, default_min_score?, default_search_mode?,
 })
 client.collections.delete(name)
-client.collections.truncate(name)        // delete all documents, keep the collection
+client.collections.truncate(name)
+client.collections.stats(name)
 client.collections.analytics(name)
 ```
 
-<Callout type="info">
-  For update calls, send `embedding_api_key: null` or `reranking_api_key: null` to clear the stored key.
-</Callout>
+`listAll` is an async generator that pages through every collection. In `update`, `null` clears `embedding_api_key` or `reranking_api_key`. The response's `vector_index` is `hnsw`, or `exact` above 4000 dimensions. See [Collections](/docs/concepts/collections).
 
 ## Documents
 
 ```typescript
 client.documents.upload(collection, file, metadata?)
 client.documents.batchUpload(collection, files, metadata?)
-client.documents.list(collection, { q?, status?, sort?, order?, limit?, offset? })
-client.documents.listAll(collection, { q?, status?, sort?, order?, limit? })  // AsyncGenerator
+client.documents.list(collection, { q?, status?, sort?, order?, limit?, offset?, cursor?, include_total? })
+client.documents.listAll(collection, { q?, status?, sort?, order?, limit? })
 client.documents.get(collection, documentId)
 client.documents.delete(collection, documentId)
-client.documents.getChunks(collection, documentId, { limit?, offset? }?)
-client.documents.getElements(collection, documentId, { limit?, offset? }?)
-```
+client.documents.reprocess(collection, documentId)
+client.documents.cancel(collection, documentId)
+client.documents.getChunks(collection, documentId, { limit?, offset? })
+client.documents.getElements(collection, documentId, { limit?, offset? })
 
-File uploads accept `File`, `Blob`, `Buffer`, `Uint8Array`, or `{ path: string; name?: string }`.
-
-<Accordions type="multiple">
-
-<Accordion title="Upload sessions">
-
-```typescript
-client.documents.createUploadSession(collection, { total_files, total_bytes, metadata? })
-client.documents.uploadSessionFile(collection, sessionId, file, { clientItemId?, filename? })
-client.documents.getUploadSession(collection, sessionId)
-client.documents.completeUploadSession(collection, sessionId)
-client.documents.cancelUploadSession(collection, sessionId)
-```
-
-</Accordion>
-
-<Accordion title="Batch operations">
-
-```typescript
 client.documents.batchGetStatus(collection, documentIds)
 client.documents.batchGet(collection, documentIds)
 client.documents.batchDelete(collection, documentIds)
-```
+client.documents.batchReprocess(collection, documentIds)
 
-`batchDelete` accepts large document ID lists; the API chunks the delete work server-side.
-
-</Accordion>
-
-<Accordion title="Global document access (without collection scope)">
-
-```typescript
+client.documents.listGlobal({ collection?, q?, status?, sort?, order?, limit?, offset?, cursor?, include_total? })
+client.documents.listGlobalAll({ collection?, q?, status?, sort?, order?, limit? })
 client.documents.getById(documentId)
-client.documents.getChunksById(documentId, { limit?, offset? }?)
+client.documents.getChunksById(documentId, { limit?, offset? })
 ```
 
-</Accordion>
+A file is a `File`, `Blob`, `Buffer`, `Uint8Array`, or `{ path, name? }` to read from disk on Node. `metadata` is copied onto every chunk, so query filters can match it. Reprocessing a `ready` document usually fails with `ConflictError`, because its staged file is deleted after ingestion. See [Documents](/docs/concepts/documents).
 
-</Accordions>
+### Upload sessions
 
-## Chat
+For many files, or large ones, upload through a resumable session:
 
 ```typescript
-const answer = await client.chat.create({
-  collection: "docs",
-  message: "What is the PTO policy?",
-  top_k: 8,
-  search_mode: "hybrid",
+const session = await client.documents.createUploadSession("handbook", {
+  total_files: files.length,
+  total_bytes: files.reduce((sum, f) => sum + f.size, 0),
+  metadata: { source: "drive" },
 });
-console.log(answer.assistant_message.content);
-
-const suggestions = await client.chat.getQuestionSuggestions("docs");
-const fresh = await client.chat.generateQuestionSuggestions({ collection: "docs" });
-
-for await (const event of client.chat.stream({
-  collection: "docs",
-  message: "Answer with citations",
-})) {
-  if (event.event === "delta") process.stdout.write(event.data.delta);
+for (const file of files) {
+  await client.documents.uploadSessionFile("handbook", session.id, file, { clientItemId: file.name });
 }
+await client.documents.completeUploadSession("handbook", session.id);
 ```
+
+`getUploadSession` reads its progress and `cancelUploadSession` stops it. See [Upload sessions](/docs/api-reference/upload-sessions).
 
 ## Queries
 
 ```typescript
 client.queries.query(collection, {
   query,
-  top_k?, filters?, min_score?,
-  search_mode?,             // "semantic" | "keyword" | "hybrid"
-  rerank?,
-  skip_cache?,
-  multimodal?,
+  top_k?, search_mode?, min_score?, filters?, rerank?, multimodal?, skip_cache?,
 })
-// Response exposes: results, query, collection, total, timings
-// Multimodal collections include result.multimodal_elements
-
-client.queries.multiQuery({
-  query, collections, top_k?, filters?, min_score?, search_mode?, rerank?, skip_cache?, multimodal?
-})
-client.queries.batchQuery({
-  queries: [{ collection, query, top_k?, search_mode?, skip_cache? }, ...]
-})
+client.queries.multiQuery({ query, collections, top_k?, search_mode?, min_score?, filters?, rerank?, multimodal?, skip_cache? })
+client.queries.batchQuery({ queries: [{ collection, query, top_k?, search_mode?, filters?, ... }] })
 ```
+
+`search_mode` is `semantic`, `keyword` or `hybrid`. A response has `results`, `query`, `collection`, `total` and `timings`. A key pinned to a collection can't call `multiQuery` or `batchQuery`. See [Search](/docs/concepts/search).
 
 ## Vectors
 
 ```typescript
-client.vectors.upsert(collection, vectors)
+client.vectors.upsert(collection, [{ id, embedding, text?, metadata? }])
+client.vectors.fetch(collection, ids)
 client.vectors.delete(collection, ids)
+client.vectors.deleteByFilter(collection, filter)
 ```
 
-## Webhooks
+Embeddings must have the collection's dimension. `fetch` needs the `vector:read` scope. See [Vectors](/docs/api-reference/vectors).
+
+## Chat
+
+```typescript
+const answer = await client.chat.create({
+  collection: "handbook",
+  message: "How many days of leave do I get?",
+  search_mode: "hybrid",
+  top_k: 8,
+});
+console.log(answer.assistant_message.content, answer.sources);
+
+for await (const event of client.chat.stream({ collection: "handbook", message: "Answer with citations." })) {
+  if (event.event === "delta") process.stdout.write(event.data.delta);
+}
+
+await client.chat.getQuestionSuggestions("handbook");
+await client.chat.generateQuestionSuggestions({ collection: "handbook", model?, temperature? });
+```
+
+A request also takes `model_provider`, `model`, `temperature`, `min_score`, `rerank`, `filters`, `multimodal`, `system_prompt`, `provider_api_key` and `provider_base_url`. `stream` yields `user_message`, `sources`, `delta`, `assistant_message`, `done` and `error` events. Chat keeps no history. See [Chat](/docs/concepts/chat).
+
+## Evaluations
+
+```typescript
+client.evaluations.run({
+  collection: "handbook",
+  top_k: 10,
+  search_mode: "hybrid",
+  cases: [{ query: "How many days of leave do I get?", relevant_ids: ["0193…"] }],
+})
+```
+
+See [Evaluation](/docs/concepts/evaluation).
+
+## Auth
+
+```typescript
+client.auth.setupStatus()
+client.auth.setup({ setup_code, email, password, display_name })
+client.auth.login({ email, password })
+client.auth.logout()
+client.auth.logoutAll()
+client.auth.me()
+client.auth.whoami()
+client.auth.changePassword({ current_password, new_password })
+client.auth.getPreferences()
+client.auth.updatePreferences({ ... })
+```
+
+`setup` needs the setup code from `bigrag setup-code`; pass `""` as `display_name` to leave it empty. `whoami` works with an API key and shows its scopes, pin and tenant.
+
+## Admin
+
+Admin routes, webhooks and connectors accept only a signed-in admin session. An API key gets `PermissionDeniedError` whatever its scopes. In a browser on bigRAG's own origin, the session cookie and `Origin` header go with each request. Elsewhere, sign in with `client.auth.login(...)` and pass a `fetch` that keeps the `bigrag_session` cookie and sends `Origin` equal to the server's address.
+
+```typescript
+client.admin.users.list({ limit?, offset? })
+client.admin.users.create({ email, password, display_name?, role? })
+client.admin.users.update(userId, { email?, display_name?, role?, password? })
+client.admin.users.delete(userId)
+
+client.admin.apiKeys.list({ limit?, offset? })
+client.admin.apiKeys.create({ name, scopes?, collection?, tenant?, expires_at? })
+client.admin.apiKeys.update(keyId, { name?, active?, scopes?, collection?, tenant?, expires_at? })
+client.admin.apiKeys.rotate(keyId)
+client.admin.apiKeys.delete(keyId)
+
+client.admin.mcpServers.list()
+client.admin.mcpServers.create({ title, server_name, collection? })
+client.admin.mcpServers.update(serverId, { title?, server_name?, collection? })
+client.admin.mcpServers.rotate(serverId)
+client.admin.mcpServers.delete(serverId)
+
+client.admin.embeddingPresets.list({ limit?, offset? })
+client.admin.embeddingPresets.create({ name, provider, model, api_key, base_url?, dimension })
+client.admin.embeddingPresets.update(presetId, { name?, provider?, model?, api_key?, base_url?, dimension? })
+client.admin.embeddingPresets.test({ provider, model, api_key, base_url? })
+client.admin.embeddingPresets.testSaved(presetId)
+client.admin.embeddingPresets.delete(presetId)
+
+client.admin.settings.list()
+client.admin.settings.update({ values })
+client.admin.settings.test({ values? })
+client.admin.settings.reset({ keys })
+client.admin.settings.purgeEmbeddingCache()
+
+client.admin.access.logs({ action?, actorId?, collection?, method?, path?, statusFamily?, success?, limit?, offset? })
+client.admin.access.overview({ windowDays? })
+client.admin.audit.list({ action?, actorId?, resourceType?, limit?, offset? })
+client.admin.vectorStorage.overview()
+```
+
+`apiKeys.create` and `rotate` return the secret once, under `key`. An empty `reset({ keys: [] })` resets every setting. See [Configuration](/docs/getting-started/configuration#runtime-settings).
+
+### Webhooks
 
 ```typescript
 client.webhooks.create({ url, events, collections? })
@@ -228,175 +274,88 @@ client.webhooks.test(id)
 client.webhooks.replayDelivery(id, deliveryId)
 ```
 
-Webhook events cover collection and connector sync data-operation changes. Examples: `collection.truncated` and `connector.sync.failed`.
+Events are `collection.created`, `collection.updated`, `collection.deleted`, `collection.truncated`, `connector.sync.started`, `connector.sync.completed` and `connector.sync.failed`. `create` returns the signing secret once. See [Webhooks](/docs/concepts/webhooks).
 
-<Callout type="warn">
-  Webhook management calls `/v1/admin/webhooks` and requires session-cookie admin auth. API-key clients receive `403`.
-</Callout>
-
-## Auth
-
-```typescript
-client.auth.setupStatus()
-client.auth.setup({ email, password, display_name? })
-client.auth.login({ email, password })
-client.auth.logout()
-client.auth.logoutAll()
-client.auth.me()
-client.auth.whoami()
-client.auth.changePassword({ current_password, new_password })
-client.auth.getPreferences()
-client.auth.updatePreferences({ theme: "dark" })
-```
-
-## Admin
-
-```typescript
-client.admin.users.list({ limit?, offset? })
-client.admin.users.create({ email, password, display_name?, role? })
-client.admin.users.update(userId, { email?, display_name?, role?, password? })
-client.admin.users.delete(userId)
-
-client.admin.apiKeys.list({ limit?, offset? })
-client.admin.apiKeys.create({ name, expires_at?, scopes?, collection? })
-client.admin.apiKeys.update(keyId, { name?, active?, expires_at?, scopes?, collection? })
-client.admin.apiKeys.rotate(keyId)
-client.admin.apiKeys.delete(keyId)
-
-client.admin.access.logs({ action?, actorId?, collection?, statusFamily?, success?, limit?, offset? })
-client.admin.access.overview({ windowDays? })
-client.admin.audit.list({ action?, actorId?, resourceType?, limit?, offset? })
-
-client.admin.settings.list()
-client.admin.settings.test({ values })
-client.admin.settings.update({ values })
-client.admin.settings.reset({ keys })
-client.admin.settings.purgeEmbeddingCache()
-
-client.admin.vectorStorage.overview()
-
-client.admin.embeddingPresets.list({ limit?, offset? })
-client.admin.embeddingPresets.create({ name, provider, model, api_key, base_url?, dimension })
-client.admin.embeddingPresets.update(presetId, { name?, provider?, model?, api_key?, base_url?, dimension? })
-client.admin.embeddingPresets.test({ provider, model, api_key?, base_url? })
-client.admin.embeddingPresets.testSaved(presetId)
-client.admin.embeddingPresets.delete(presetId)
-
-client.admin.mcpServers.list()
-client.admin.mcpServers.create({ title, server_name, collection? })
-client.admin.mcpServers.update(serverId, { title?, server_name?, collection? })
-client.admin.mcpServers.rotate(serverId)
-client.admin.mcpServers.delete(serverId)
-```
-
-<Callout type="info">
-  Admin endpoints (`/v1/admin/*` and most of `/v1/auth/*`) are session-only. API keys remain the right fit for read/query/ingest workloads.
-</Callout>
-
-## Connectors
+### Connectors
 
 ```typescript
 client.connectors.s3.sources({ collection? })
 client.connectors.s3.createSource({
-  collection_name,
-  bucket,
-  prefix?,
-  region?,
-  endpoint_url?,
-  force_path_style?,
-  access_key_id,
-  secret_access_key,
-  session_token?,
-  metadata?,
-  schedule_enabled?,
-  sync_interval_hours?,
+  collection_name, bucket, prefix?, region?, endpoint_url?, force_path_style?,
+  access_key_id, secret_access_key, session_token?,
+  schedule_enabled?, sync_interval_hours?, metadata?,
 })
-client.connectors.s3.updateSource(sourceId, {
-  bucket?,
-  prefix?,
-  region?,
-  endpoint_url?,
-  force_path_style?,
-  access_key_id?,
-  secret_access_key?,
-  session_token?,
-  metadata?,
-  schedule_enabled?,
-  sync_interval_hours?,
-})
+client.connectors.s3.updateSource(sourceId, { bucket?, prefix?, region?, endpoint_url?, ... })
 client.connectors.s3.deleteSource(sourceId)
 client.connectors.s3.syncSource(sourceId)
 client.connectors.s3.syncJobs({ collection?, sourceId?, limit? })
 ```
 
-For Cloudflare R2, set `endpoint_url` to the R2 S3 API endpoint and omit `region` or use `auto`.
-
-## Evaluations
-
-```typescript
-client.evaluations.run({
-  collection: "docs",
-  cases: [{ query: "What is RAG?", relevant_ids: ["doc-id"] }],
-  top_k: 10,
-  search_mode: "hybrid",
-})
-```
+For Cloudflare R2, set `endpoint_url` to the account's R2 endpoint. See [Connectors](/docs/concepts/connectors).
 
 ## Platform
 
 ```typescript
-client.health()                          // GET /health
-client.readiness()                       // GET /health/ready
-client.getStats()                        // GET /v1/stats
-client.listEmbeddingModels()             // GET /v1/embeddings/models
-client.getUsage({ windowDays? })          // GET /v1/usage
-client.getOverviewStatus()               // GET /v1/status/overview
-client.getCollectionsStatus()            // GET /v1/status/collections
-client.getUsageStatus({ windowDays? })    // GET /v1/status/usage
-client.getAccessStatus({ windowDays? })   // GET /v1/admin/status/access
-client.collections.analytics(collection) // GET /v1/collections/{name}/analytics
+client.health()
+client.readiness()
+client.getStats()
+client.listEmbeddingModels()
+client.getUsage({ windowDays? })
+client.getOverviewStatus()
+client.getCollectionsStatus()
+client.getUsageStatus({ windowDays? })
+client.getAccessStatus({ windowDays? })
 ```
 
-## Error Handling
+`readiness()` reports Postgres, pgvector (`vector_store`), docling-serve and the embedding provider. See [Health](/docs/api-reference/health) and [Status](/docs/api-reference/status).
+
+## Errors
+
+Every API error is an `APIError` with `status`, `message` (the body's `error`), `code`, `errors` (field errors on `422`) and `retryAfter` in seconds.
 
 ```typescript
-import {
-  BigRAG,
-  AuthenticationError,
-  NotFoundError,
-  APIError,
-} from "@bigrag/client";
+import { APIError, NotFoundError, QueueFullError, UnprocessableEntityError } from "@bigrag/client";
 
 try {
-  await client.collections.get("missing");
+  await client.documents.upload("handbook", { path: "./big.pdf" });
 } catch (err) {
-  if (err instanceof NotFoundError) {
-    // 404
-  } else if (err instanceof AuthenticationError) {
-    // 401
+  if (err instanceof QueueFullError) {
+    console.log(`queue full, retry in ${err.retryAfter}s`);
+  } else if (err instanceof UnprocessableEntityError) {
+    console.log(err.fields);
+  } else if (err instanceof NotFoundError) {
+    console.log("no such collection");
   } else if (err instanceof APIError) {
-    // any other API error — check err.status
+    console.log(err.status, err.code, err.message);
   }
 }
 ```
 
-### Error Hierarchy
-
-`BigRAGError` > `APIError` > specific errors:
-
-| Error Class | HTTP Status |
-|-------------|-------------|
+| Class | Status |
+| --- | --- |
 | `BadRequestError` | 400 |
 | `AuthenticationError` | 401 |
+| `PermissionDeniedError` | 403 |
 | `NotFoundError` | 404 |
+| `MethodNotAllowedError` | 405 |
+| `ConflictError` | 409 |
+| `PayloadTooLargeError` | 413 |
+| `UnprocessableEntityError` | 422, with `fields` |
 | `RateLimitError` | 429 |
 | `InternalServerError` | 500 |
-| `APIConnectionError` | Network failure |
-| `APITimeoutError` | Request timeout |
+| `BadGatewayError` | 502, such as `upstream_error` from a provider |
+| `ServiceUnavailableError` | 503 |
+| `QueueFullError` | 503 with code `queue_full` |
+| `APIConnectionError` | The request didn't reach the server. |
+| `APITimeoutError` | The request took longer than `timeout`. |
 
-## Retry Behavior
+All of them extend `BigRAGError`. The SDK reads `error` from the body, and falls back to `detail` for older servers. See [Errors](/docs/api-reference/errors).
 
-- **Retried:** HTTP 500+, HTTP 429 from proxy/infrastructure layers, connection errors, timeouts
-- **Not retried:** HTTP 400, 401, 403, 404
-- **Backoff:** `min(0.5 * 2^attempt, 4.0)` seconds
-- **Default retries:** 2 (configurable via `maxRetries`)
+## Retries
+
+- `GET` requests, and mutating requests that carry an `Idempotency-Key`, are retried on `429` and `5xx`.
+- Network errors and timeouts are retried.
+- `4xx` other than `429` is never retried.
+- The wait doubles from 0.5 seconds up to 4, with jitter, and is at least the `Retry-After` the server sent.
+
+With `autoIdempotencyKey`, the server replays the first answer to a retried mutation for 24 hours, so a retry never uploads or creates twice.

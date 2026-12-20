@@ -1,430 +1,363 @@
 ---
 title: Python SDK
-description: Async Python client for the bigRAG API with full type hints and zero config.
+description: bigrag, the async Python client for the bigRAG API.
 ---
 
-import { Tabs, Tab } from "fumadocs-ui/components/tabs";
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordions, Accordion } from "fumadocs-ui/components/accordion";
+`bigrag` is an async client built on `httpx`. It is fully typed: request bodies and responses are `TypedDict`s, and the package ships `py.typed`. It needs Python 3.11 or later.
 
-## Installation
+## Install
 
 ```bash
-pip install bigrag==2026.5.23
+pip install bigrag
 ```
 
-Requires Python 3.11+. The only runtime dependency is `httpx`. Published SDK releases use CalVer (`YYYY.M.D`).
+Or `uv add bigrag`. Releases use CalVer, such as `bigrag==2026.5.23`.
 
-## Quick Start
+## Quick start
 
 ```python
 import asyncio
+
 from bigrag import BigRAG
 
-async def main():
-    async with BigRAG(api_key="bigrag_sk_…") as client:  # minted at /v1/admin/api-keys
-        # Create a collection
-        collection = await client.collections.create({
-            "name": "knowledge_base",
-            "description": "Company docs",
+
+async def main() -> None:
+    async with BigRAG(api_key="bigrag_sk_...", base_url="http://localhost:4000") as client:
+        await client.collections.create({
+            "name": "handbook",
+            "embedding_provider": "openai",
+            "embedding_model": "text-embedding-3-small",
+            "embedding_api_key": "sk-...",
         })
 
-        # Upload a document
-        doc = await client.documents.upload(
-            "knowledge_base",
-            "/path/to/report.pdf",
-        )
+        doc = await client.documents.upload("handbook", "handbook.pdf", metadata={"team": "people"})
+        while doc["status"] in ("pending", "processing"):
+            await asyncio.sleep(2)
+            doc = await client.documents.get("handbook", doc["id"])
 
-        # Query the collection
-        results = await client.queries.query("knowledge_base", {
-            "query": "What is our revenue?",
+        result = await client.queries.query("handbook", {
+            "query": "How many days of leave do I get?",
+            "search_mode": "hybrid",
             "top_k": 5,
         })
+        for hit in result["results"]:
+            print(hit["score"], hit["text"][:80])
 
-        for r in results["results"]:
-            print(f"[{r['score']:.3f}] {r['text'][:100]}")
 
 asyncio.run(main())
 ```
 
-## Client Options
+Use the client in `async with`, or call `await client.aclose()` when done. Methods are grouped by resource: `client.collections`, `client.documents`, `client.queries`, `client.vectors`, `client.chat`, `client.evaluations`, `client.webhooks`, `client.connectors.s3`, `client.auth` and `client.admin`.
 
-```python
-client = BigRAG(
-    api_key="...",                  # or set BIGRAG_API_KEY env var
-    base_url="http://localhost:4000",  # API server URL
-    timeout=120.0,                  # request timeout in seconds
-    max_retries=2,                  # retries on infrastructure 429/5xx/connection errors
-    auto_idempotency_key=True,      # auto-add an Idempotency-Key to mutating requests
-)
-```
+## Options
 
-The client reads `BIGRAG_API_KEY` from the environment if `api_key` is not passed.
-
-## Resource Namespaces
-
-| Namespace | Description |
-|---|---|
-| `client.collections` | Collection CRUD, stats, and analytics |
-| `client.documents` | Document upload, list, delete, batch ops |
-| `client.chat` | Generated answers, question suggestions, and streaming |
-| `client.queries` | Single, multi-collection, and batch queries |
-| `client.vectors` | Raw vector upsert and delete |
-| `client.webhooks` | Webhook management |
-| `client.auth` | Setup, login, logout, identity, password, and preferences |
-| `client.admin` | Users, API keys, access logs, audit logs, runtime settings, vector storage overview, embedding presets, and MCP server keys |
-| `client.connectors.s3` | S3-compatible bucket prefixes, sources, and sync jobs |
-| `client.evaluations` | Golden-set retrieval evaluation runs |
-
-S3 sync jobs support `collection`, `source_id`, and `limit` filters. Running jobs include `details["progress"]` with sync phase, percent, current item, and created/updated/skipped/deleted/failed counts.
-
-For Cloudflare R2, set `endpoint_url` to the R2 S3 API endpoint and omit `region` or use `auto`.
+| Argument | Default | What it does |
+| --- | --- | --- |
+| `api_key` | `BIGRAG_API_KEY` from the environment | A `bigrag_sk_…` key, sent as `Authorization: Bearer`. |
+| `base_url` | `http://localhost:4000` | The bigRAG server. |
+| `timeout` | `120.0` | Seconds per attempt. |
+| `max_retries` | `2` | Retries after the first attempt. See [Retries](#retries). |
+| `auto_idempotency_key` | `True` | Send a random `Idempotency-Key` with every `POST`, `PUT`, `PATCH` and `DELETE`. |
+| `http_client` | a new `httpx.AsyncClient` | Bring your own client, for proxies, headers or cookies. |
 
 ## Collections
 
 ```python
-# List collections
-result = await client.collections.list(name="prefix", limit=10)
-
-# Auto-paginate through every collection
-async for collection in client.collections.list_all(name="prefix"):
-    print(collection["name"])
-
-# Create
-collection = await client.collections.create({
-    "name": "docs",
+await client.collections.list(name=None, limit=None, offset=None, cursor=None, include_total=None)
+async for collection in client.collections.list_all(name=None, limit=None): ...
+await client.collections.get(name)
+await client.collections.create({
+    "name": "handbook",
+    "description": "...",
+    "embedding_preset_id": "...",
     "embedding_provider": "openai",
     "embedding_model": "text-embedding-3-small",
+    "embedding_api_key": "sk-...",
+    "embedding_base_url": None,
+    "dimension": 1536,
+    "chunk_size": 800, "chunk_overlap": 100, "chunk_strategy": "recursive",
+    "tenant_field": "tenant_id",
+    "metadata_schema": {...},
+    "reranking_enabled": False,
+    "default_top_k": 10, "default_search_mode": "hybrid",
 })
-
-# Get
-collection = await client.collections.get("docs")
-
-# Update
-await client.collections.update("docs", {
-    "description": "Updated description",
-    "embedding_api_key": None,
-    "multimodal_enabled": True,
-    "default_search_mode": "hybrid",
-})
-
-# Delete
-await client.collections.delete("docs")
-
-# Stats
-stats = await client.collections.stats("docs")
-
-# Truncate (delete all documents, keep the collection)
-await client.collections.truncate("docs")
+await client.collections.update(name, {"description": "...", "default_top_k": 8})
+await client.collections.delete(name)
+await client.collections.truncate(name)
+await client.collections.stats(name)
+await client.collections.analytics(name)
 ```
 
-<Callout type="info">
-  Set `embedding_api_key` or `reranking_api_key` to `None` in update calls to clear the stored key.
-</Callout>
+Every create field except `name` is optional. A collection's `vector_index` is `hnsw`, or `exact` above 4000 dimensions. See [Collections](/docs/concepts/collections).
+
+`client.collection(name)` returns a helper bound to one collection, with `upload`, `list_documents`, `get_document`, `reprocess_document`, `cancel_document`, `delete_document`, `query`, `stats`, `analytics` and the upload-session and batch methods.
 
 ## Documents
 
 ```python
-# Upload a file (accepts str, Path, bytes, BinaryIO, or (name, data) tuple)
-doc = await client.documents.upload("docs", "/path/to/file.pdf")
-doc = await client.documents.upload("docs", b"raw content")
-doc = await client.documents.upload("docs", ("custom.txt", b"hello"))
+await client.documents.upload(collection, file, metadata=None)
+await client.documents.batch_upload(collection, files, metadata=None)
+await client.documents.list(collection, q=None, status=None, sort=None, order=None, limit=None, offset=None, cursor=None, include_total=None)
+async for doc in client.documents.list_all(collection, status="failed"): ...
+await client.documents.get(collection, document_id)
+await client.documents.delete(collection, document_id)
+await client.documents.reprocess(collection, document_id)
+await client.documents.cancel(collection, document_id)
+await client.documents.get_chunks(collection, document_id, limit=None, offset=None)
+await client.documents.get_elements(collection, document_id, limit=None, offset=None)
 
-# Upload with metadata
-doc = await client.documents.upload(
-    "docs", "/path/to/file.pdf",
-    metadata={"department": "engineering"},
-)
+await client.documents.batch_get_status(collection, document_ids)
+await client.documents.batch_get(collection, document_ids)
+await client.documents.batch_delete(collection, document_ids)
+await client.documents.batch_reprocess(collection, document_ids)
+
+await client.documents.list_global(collection=None, q=None, status=None, ...)
+async for doc in client.documents.list_global_all(status="processing"): ...
+await client.documents.get_by_id(document_id)
+await client.documents.get_chunks_by_id(document_id, limit=None, offset=None)
 ```
 
-<Accordions type="multiple">
+A file is a path (`str` or `Path`), `bytes`, a binary file object, or a `(filename, bytes or file)` tuple. `metadata` is copied onto every chunk, so query filters can match it. Reprocessing a `ready` document usually raises `ConflictError`, because its staged file is deleted after ingestion. See [Documents](/docs/concepts/documents).
 
-<Accordion title="Batch upload">
-
-```python
-result = await client.documents.batch_upload("docs", [
-    "/path/to/a.pdf",
-    "/path/to/b.docx",
-])
-```
-
-</Accordion>
-
-<Accordion title="Large upload session">
+### Upload sessions
 
 ```python
 session = await client.documents.create_upload_session(
-    "docs",
-    total_files=2,
-    total_bytes=123456,
-    metadata={"source": "folder"},
+    "handbook", total_files=len(paths), total_bytes=sum(p.stat().st_size for p in paths), metadata={"source": "drive"}
 )
-await client.documents.upload_session_file(
-    "docs",
-    session["id"],
-    "/path/to/a.pdf",
-    client_item_id="000001",
-)
-session = await client.documents.complete_upload_session("docs", session["id"])
+for path in paths:
+    await client.documents.upload_session_file("handbook", session["id"], path, client_item_id=path.name)
+await client.documents.complete_upload_session("handbook", session["id"])
 ```
 
-</Accordion>
-
-<Accordion title="List, get, delete">
-
-```python
-# List documents
-docs = await client.documents.list("docs", status="ready", limit=20)
-
-# Auto-paginate through every document
-async for doc in client.documents.list_all("docs", status="ready"):
-    print(doc["id"])
-
-# Get and delete
-doc = await client.documents.get("docs", "doc-id")
-await client.documents.delete("docs", "doc-id")
-```
-
-</Accordion>
-
-<Accordion title="Chunks and elements">
-
-```python
-# Get chunks
-chunks = await client.documents.get_chunks("docs", "doc-id")
-
-# Get multimodal elements
-elements = await client.documents.get_elements("docs", "doc-id")
-```
-
-</Accordion>
-
-<Accordion title="Batch operations">
-
-```python
-statuses = await client.documents.batch_get_status("docs", ["id1", "id2"])
-docs = await client.documents.batch_get("docs", ["id1", "id2"])
-result = await client.documents.batch_delete("docs", ["id1", "id2"])
-```
-
-`batch_delete` accepts large document ID lists; the API chunks the delete work server-side.
-
-</Accordion>
-
-<Accordion title="Global document access (without collection scope)">
-
-```python
-doc = await client.documents.get_by_id("doc-id")
-chunks = await client.documents.get_chunks_by_id("doc-id")
-```
-
-</Accordion>
-
-</Accordions>
-
-## Chat
-
-```python
-# Non-streaming generated answer with citations
-answer = await client.chat.create({
-    "collection": "docs",
-    "message": "What is the PTO policy?",
-    "top_k": 8,
-    "search_mode": "hybrid",
-})
-print(answer["assistant_message"]["content"])
-
-# Question suggestions
-suggestions = await client.chat.get_question_suggestions("docs")
-fresh = await client.chat.generate_question_suggestions({"collection": "docs"})
-
-# Stream chat SSE events
-async for event in client.chat.stream({
-    "collection": "docs",
-    "message": "Answer with citations",
-}):
-    if event["event"] == "delta":
-        print(event["data"]["delta"], end="")
-```
+`get_upload_session` reads its progress and `cancel_upload_session` stops it. See [Upload sessions](/docs/api-reference/upload-sessions).
 
 ## Queries
 
 ```python
-# Single collection query
-result = await client.queries.query("docs", {
-    "query": "search terms",
-    "top_k": 10,
-    "search_mode": "hybrid",  # "semantic", "keyword", or "hybrid"
-    "min_score": 0.5,
-    "rerank": True,
-    "skip_cache": True,
-    "multimodal": True,
+await client.queries.query(collection, {
+    "query": "...",
+    "top_k": 5,
+    "search_mode": "hybrid",
+    "min_score": 0.2,
+    "filters": {"team": "people"},
+    "rerank": False,
+    "multimodal": False,
+    "skip_cache": False,
 })
-
-# Multi-collection query
-result = await client.queries.multi_query({
-    "query": "search terms",
-    "collections": ["docs", "articles"],
-    "top_k": 10,
-    "skip_cache": True,
-})
-
-# Batch query (up to 20)
-result = await client.queries.batch_query({
-    "queries": [
-        {"collection": "docs", "query": "first query", "skip_cache": True},
-        {"collection": "articles", "query": "second query"},
-    ]
-})
+await client.queries.multi_query({"query": "...", "collections": ["handbook", "wiki"], "top_k": 10})
+await client.queries.batch_query({"queries": [{"collection": "handbook", "query": "..."}, {"collection": "wiki", "query": "..."}]})
 ```
+
+A response has `results`, `query`, `collection`, `total` and `timings`. A key pinned to a collection can't call `multi_query` or `batch_query`. See [Search](/docs/concepts/search).
 
 ## Vectors
 
 ```python
-# Upsert custom embeddings
-result = await client.vectors.upsert("docs", [
-    {"id": "v1", "embedding": [0.1, 0.2, ...], "text": "chunk text"},
-    {"id": "v2", "embedding": [0.3, 0.4, ...], "metadata": {"source": "api"}},
-])
-
-# Delete vectors
-result = await client.vectors.delete("docs", ["v1", "v2"])
+await client.vectors.upsert(collection, [{"id": "faq-1", "embedding": [...], "text": "...", "metadata": {...}}])
+await client.vectors.fetch(collection, ["faq-1"])
+await client.vectors.delete(collection, ["faq-1"])
+await client.vectors.delete_by_filter(collection, {"source": "faq"})
 ```
 
-## Webhooks
+Embeddings must have the collection's dimension. `fetch` needs the `vector:read` scope. See [Vectors](/docs/api-reference/vectors).
+
+## Chat
 
 ```python
-# Create
-webhook = await client.webhooks.create({
-    "url": "https://example.com/webhook",
-    "events": ["collection.truncated", "connector.sync.failed"],
+answer = await client.chat.create({"collection": "handbook", "message": "How many days of leave do I get?"})
+print(answer["assistant_message"]["content"])
+
+async for event in client.chat.stream({"collection": "handbook", "message": "Answer with citations."}):
+    if event["event"] == "delta":
+        print(event["data"]["delta"], end="", flush=True)
+
+await client.chat.get_question_suggestions("handbook")
+await client.chat.generate_question_suggestions({"collection": "handbook"})
+```
+
+A request also takes `model_provider`, `model`, `temperature`, `top_k`, `search_mode`, `min_score`, `rerank`, `filters`, `multimodal`, `system_prompt`, `provider_api_key` and `provider_base_url`. `stream` yields `user_message`, `sources`, `delta`, `assistant_message`, `done` and `error` events. Chat keeps no history. See [Chat](/docs/concepts/chat).
+
+## Evaluations
+
+```python
+await client.evaluations.run({
+    "collection": "handbook",
+    "top_k": 10,
+    "search_mode": "hybrid",
+    "cases": [{"query": "How many days of leave do I get?", "relevant_ids": ["0193..."]}],
 })
-print(webhook["secret"])
-
-# List, get, update, delete
-webhooks = await client.webhooks.list(limit=50, offset=0)
-wh = await client.webhooks.get("webhook-id")
-await client.webhooks.update("webhook-id", {"active": False})
-await client.webhooks.delete("webhook-id")
-
-# Test
-result = await client.webhooks.test("webhook-id")
-
-# Delivery history
-deliveries = await client.webhooks.list_deliveries("webhook-id", limit=10)
 ```
 
-Webhook events cover collection and connector sync data-operation changes. Examples: `collection.truncated` and `connector.sync.failed`.
+See [Evaluation](/docs/concepts/evaluation).
 
-<Callout type="warn">
-  Webhook management calls `/v1/admin/webhooks` and requires session-cookie admin auth. API-key clients receive `403`.
-</Callout>
-
-## Status Polling
-
-Track document processing with REST polling:
+## Auth
 
 ```python
-# Single document status
-doc = await client.documents.get("docs", "doc-id")
-while doc["status"] in ("pending", "processing"):
-    await asyncio.sleep(2)
-    doc = await client.documents.get("docs", doc["id"])
-    print(doc["progress"]["message"] if doc.get("progress") else doc["status"])
-
-# Batch status (e.g., after batch upload)
-doc_ids = [d["id"] for d in result["documents"]]
-statuses = await client.documents.batch_get_status("docs", doc_ids)
+await client.auth.setup_status()
+await client.auth.setup({"setup_code": "...", "email": "admin@example.com", "password": "...", "display_name": "Admin"})
+await client.auth.login({"email": "admin@example.com", "password": "..."})
+await client.auth.logout()
+await client.auth.logout_all()
+await client.auth.me()
+await client.auth.whoami()
+await client.auth.change_password({"current_password": "...", "new_password": "..."})
+await client.auth.get_preferences()
+await client.auth.update_preferences({...})
 ```
 
-## Collection-Scoped Client
-
-For repeated operations on the same collection:
-
-```python
-col = client.collection("docs")
-
-doc = await col.upload("/path/to/file.pdf")
-results = await col.query({"query": "search terms"})
-stats = await col.stats()
-analytics = await col.analytics()
-```
+`setup` needs the setup code from `bigrag setup-code`. `whoami` works with an API key and shows its scopes, pin and tenant.
 
 ## Admin
 
+Admin routes, webhooks and connectors accept only a signed-in admin session: an API key gets `PermissionDeniedError` whatever its scopes. Sign in with `client.auth.login(...)`; the session cookie stays in the client's `httpx.AsyncClient`. Requests that change something must also send an `Origin` equal to the server's address, so pass a client that sets it:
+
 ```python
-settings = await client.admin.settings.list()
-await client.admin.settings.test({"values": {"turbopuffer_region": "aws-us-west-2"}})
-await client.admin.settings.update({"values": {"trusted_proxies": ["10.0.0.0/8"]}})
-await client.admin.settings.reset({"keys": ["trusted_proxies"]})
+import httpx
+
+base_url = "https://rag.example.com"
+async with BigRAG(base_url=base_url, http_client=httpx.AsyncClient(headers={"Origin": base_url})) as admin:
+    await admin.auth.login({"email": "admin@example.com", "password": "..."})
+    key = await admin.admin.api_keys.create({"name": "support bot", "scopes": ["query:read"], "collection": "support", "tenant": "acme"})
+    print(key["key"])
+```
+
+```python
+await client.admin.users.list(limit=None, offset=None)
+await client.admin.users.create({"email": "...", "password": "...", "display_name": "...", "role": "member"})
+await client.admin.users.update(user_id, {...})
+await client.admin.users.delete(user_id)
+
+await client.admin.api_keys.list()
+await client.admin.api_keys.create({"name": "...", "scopes": [...], "collection": "...", "tenant": "...", "expires_at": "..."})
+await client.admin.api_keys.update(key_id, {"active": False})
+await client.admin.api_keys.rotate(key_id)
+await client.admin.api_keys.delete(key_id)
+
+await client.admin.mcp_servers.list()
+await client.admin.mcp_servers.create({"title": "...", "server_name": "...", "collection": "..."})
+await client.admin.mcp_servers.update(server_id, {...})
+await client.admin.mcp_servers.rotate(server_id)
+await client.admin.mcp_servers.delete(server_id)
+
+await client.admin.embedding_presets.list()
+await client.admin.embedding_presets.create({"name": "...", "provider": "openai", "model": "...", "api_key": "...", "dimension": 1536})
+await client.admin.embedding_presets.update(preset_id, {...})
+await client.admin.embedding_presets.test(provider="openai", model="...", api_key="...", base_url=None)
+await client.admin.embedding_presets.test_saved(preset_id)
+await client.admin.embedding_presets.delete(preset_id)
+
+await client.admin.settings.list()
+await client.admin.settings.update({"values": {"queue_max_depth": 20000}})
+await client.admin.settings.test({"values": {"chat_base_url": "https://llm.example.com/v1"}})
+await client.admin.settings.reset({"keys": ["queue_max_depth"]})
 await client.admin.settings.purge_embedding_cache()
 
-overview = await client.admin.vector_storage.overview()
+await client.admin.access.logs(action=None, actor_id=None, collection=None, method=None, path=None, status_family=None, success=None)
+await client.admin.access.overview(window_days=7)
+await client.admin.audit.list(action=None, actor_id=None, resource_type=None)
+await client.admin.vector_storage.overview()
 ```
 
-## Platform Endpoints
+`api_keys.create` and `rotate` return the secret once, under `key`. `settings.reset()` with no keys resets every setting. See [Configuration](/docs/getting-started/configuration#runtime-settings).
+
+### Webhooks
 
 ```python
-# Health check
-health = await client.health()
-
-# Readiness (checks Postgres, Redis, Turbopuffer, embedding provider)
-ready = await client.readiness()
-
-# Platform stats
-stats = await client.get_stats()
-
-# Usage rollup
-usage = await client.get_usage(window_days=30)
-
-# Pollable admin UI status helpers
-overview_status = await client.get_overview_status()
-collections_status = await client.get_collections_status()
-usage_status = await client.get_usage_status(window_days=30)
-access_status = await client.get_access_status(window_days=7)
-
-# Available embedding models
-models = await client.list_embedding_models()
-
-# Collection analytics
-analytics = await client.collections.analytics("docs")
+await client.webhooks.create({"url": "https://example.com/hooks/bigrag", "events": ["collection.created"], "collections": ["handbook"]})
+await client.webhooks.list()
+await client.webhooks.get(webhook_id)
+await client.webhooks.update(webhook_id, {"active": False})
+await client.webhooks.delete(webhook_id)
+await client.webhooks.list_deliveries(webhook_id)
+await client.webhooks.test(webhook_id)
+await client.webhooks.replay_delivery(webhook_id, delivery_id)
 ```
 
-## Error Handling
+`create` returns the signing secret once. See [Webhooks](/docs/concepts/webhooks).
+
+### Connectors
 
 ```python
-from bigrag import (
-    BigRAGError,        # base for all errors
-    APIError,           # any HTTP error
-    BadRequestError,    # 400
-    AuthenticationError, # 401
-    NotFoundError,      # 404
-    RateLimitError,     # 429
-    InternalServerError, # 500
-    APIConnectionError, # network errors
-    APITimeoutError,    # timeout
-)
+await client.connectors.s3.sources(collection=None)
+await client.connectors.s3.create_source({
+    "collection_name": "handbook",
+    "bucket": "docs",
+    "prefix": "handbook/",
+    "region": "us-east-1",
+    "access_key_id": "...",
+    "secret_access_key": "...",
+    "schedule_enabled": True,
+    "sync_interval_hours": 24,
+})
+await client.connectors.s3.update_source(source_id, {...})
+await client.connectors.s3.delete_source(source_id)
+await client.connectors.s3.sync_source(source_id)
+await client.connectors.s3.sync_jobs(collection=None, source_id=None, limit=None)
+```
+
+For Cloudflare R2, set `endpoint_url` to the account's R2 endpoint. See [Connectors](/docs/concepts/connectors).
+
+## Platform
+
+```python
+await client.health()
+await client.readiness()
+await client.get_stats()
+await client.list_embedding_models()
+await client.get_usage(window_days=30)
+await client.get_overview_status()
+await client.get_collections_status()
+await client.get_usage_status(window_days=30)
+await client.get_access_status(window_days=7)
+```
+
+`readiness()` reports Postgres, pgvector (`vector_store`), docling-serve and the embedding provider. See [Health](/docs/api-reference/health).
+
+## Errors
+
+Every API error is an `APIError` with `status`, `message` (the body's `error`), `code`, `errors` (field errors on `422`) and `retry_after` in seconds.
+
+```python
+from bigrag import APIError, NotFoundError, QueueFullError, UnprocessableEntityError
 
 try:
-    await client.collections.get("missing")
-except NotFoundError as e:
-    print(f"Not found: {e} (status={e.status})")
-except APIConnectionError:
-    print("Cannot reach the API server")
-except APITimeoutError:
-    print("Request timed out")
+    await client.documents.upload("handbook", "big.pdf")
+except QueueFullError as err:
+    print(f"queue full, retry in {err.retry_after}s")
+except UnprocessableEntityError as err:
+    print(err.errors)
+except NotFoundError:
+    print("no such collection")
+except APIError as err:
+    print(err.status, err.code, err.message)
 ```
 
-## Retry Behavior
+| Class | Status |
+| --- | --- |
+| `BadRequestError` | 400 |
+| `AuthenticationError` | 401 |
+| `PermissionDeniedError` | 403 |
+| `NotFoundError` | 404 |
+| `MethodNotAllowedError` | 405 |
+| `ConflictError` | 409 |
+| `PayloadTooLargeError` | 413 |
+| `UnprocessableEntityError` | 422 |
+| `RateLimitError` | 429 |
+| `InternalServerError` | 500 |
+| `BadGatewayError` | 502, such as `upstream_error` from a provider |
+| `ServiceUnavailableError` | 503 |
+| `QueueFullError` | 503 with code `queue_full` |
+| `APIConnectionError` | The request didn't reach the server. |
+| `APITimeoutError` | The request took longer than `timeout`. |
 
-The SDK automatically retries on:
+All of them extend `BigRAGError`. The SDK reads `error` from the body, and falls back to `detail` for older servers. See [Errors](/docs/api-reference/errors).
 
-- HTTP 429 from proxy or infrastructure layers
-- HTTP 5xx (server errors)
-- Connection errors and timeouts
+## Retries
 
-Retries use exponential backoff: `min(0.5 * 2^attempt, 4)` seconds. Configure with `max_retries` (default: 2).
+- `GET` requests, and mutating requests that carry an `Idempotency-Key`, are retried on `429` and `5xx`.
+- Network errors and timeouts are retried.
+- `4xx` other than `429` is never retried.
+- The wait doubles from 0.5 seconds up to 4, with jitter, and is at least the `Retry-After` the server sent.
 
-<Callout type="info">
-  The Python SDK is fully typed with `py.typed` support. Use it with mypy or pyright for full type checking.
-</Callout>
+With `auto_idempotency_key`, the server replays the first answer to a retried mutation for 24 hours, so a retry never uploads or creates twice.

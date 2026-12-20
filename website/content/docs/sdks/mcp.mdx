@@ -1,160 +1,131 @@
 ---
-title: MCP Server
-description: Expose a bigRAG instance over the Model Context Protocol so Claude Desktop, Cursor, and other MCP clients can retrieve from your collections natively.
+title: MCP
+description: Search bigRAG from Claude, Cursor and other MCP clients, over HTTP at /mcp or through the bigrag mcp stdio command.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Steps, Step } from "fumadocs-ui/components/steps";
+bigRAG serves its retrieval tools over the [Model Context Protocol](https://modelcontextprotocol.io), so an MCP client can list collections, search them and read documents. There are two ways in:
 
-bigRAG ships an [MCP](https://modelcontextprotocol.io) server in two shapes:
+- **HTTP**: `/mcp` on your bigRAG server, for clients that speak streamable HTTP and can send a header. Nothing to install.
+- **stdio**: `bigrag mcp`, a command that speaks MCP on stdio and calls your server's API. For clients that only start local commands.
 
-- **Remote HTTP** — mounted on the bigRAG API at `/mcp`, for streamable-http clients that can send an `Authorization: Bearer ...` header. No local install.
-- **Local stdio** — the `bigrag-mcp` CLI, for Claude Desktop's `config.json` and older Cursor setups.
+Both authenticate with an API key, and both give a key pinned to a collection a smaller set of tools for that collection.
 
-Both derive scope (all-collections vs pinned to one collection) from the API key. Local stdio adjusts its registered toolset at startup; remote HTTP always advertises the full tool list and enforces scope at call time.
+## Make a key
 
-## Admin UI Setup
+Under **MCP servers** in the admin UI, press **New MCP server**, give it a title and a server name, and optionally pin it to one collection. The key, `bigrag_sk_…`, is shown once. The page shows ready-made client configs with it.
 
-The admin UI's **MCP** page (`/mcp`) is the canonical way to set one up.
+MCP keys are API keys with the scopes `collection:read`, `document:read` and `query:read`. They are listed under **MCP servers**, not **API keys**. **Rotate** replaces the key; the old one stops working at once. The same is available over the API at [`/v1/admin/mcp-servers`](/docs/api-reference/mcp-servers).
 
-<Steps>
+Any other API key with those scopes works too.
 
-<Step>
-Mint a fresh bigRAG API key dedicated to that MCP (not shared with `/api-keys`), scoped to `collection:read`, `document:read`, and `query:read`.
-</Step>
-
-<Step>
-Copy the full API key — it is shown exactly once. Paste it directly into your MCP client's bearer header or Claude Desktop config.
-</Step>
-
-<Step>
-The MCP is persisted as a first-class server-side resource (title, server name, collection scope, key prefix) that you can later rotate or delete.
-</Step>
-
-</Steps>
-
-<Callout type="info">
-  You do not pick from existing keys on `/api-keys` — MCP credentials live in their own namespace. If a key leaks or is lost, click **Rotate key** on the MCP's detail dialog. The previous key stops working immediately on the next request.
-</Callout>
-
-## Scoping to a Single Collection
-
-When creating the MCP in the admin UI, set **Collection scope** to pin it to one collection. The bigRAG API blocks cross-collection endpoints for scoped MCPs with a 403.
-
-| MCP scope | Local stdio tools | Remote HTTP tools |
-|-----------|-------------------|-------------------|
-| **All collections** | 8 tools including `list_collections` and `multi_collection_query` | 8 tools |
-| **Pinned to `X`** | 6 tools, all with `collection` pre-bound to `X`; `list_collections` and `multi_collection_query` are hidden | 8 tools advertised; cross-collection calls return 403 |
-
-There is no separate `BIGRAG_COLLECTION` env var — the key itself carries its scope. To change scope, delete the MCP and create a new one (or rotate after editing via the REST API).
-
-## Remote HTTP
-
-No local install. The endpoint is stable:
+## HTTP
 
 ```
-https://bigrag.example.com/mcp
+https://rag.example.com/mcp
 ```
 
-Every request must send the MCP key in an HTTP authorization header:
+Send the key on every request:
 
 ```http
 Authorization: Bearer bigrag_sk_...
 ```
 
-<Callout type="info">
-  Under the hood the endpoint is a FastMCP server with `stateless_http=True` and `json_response=True`; every request carries the bearer key and is dispatched through the bigRAG REST API, so auth and scope rules apply uniformly.
-</Callout>
+A request without a Bearer key gets `401`; a signed-in session cookie isn't enough. The endpoint is stateless and answers in JSON, so it works behind any load balancer.
 
-<Callout type="warn">
-  If your client only supports URL-only remote servers, use the local stdio bridge below until OAuth support is available.
-</Callout>
-
-## Local stdio (Claude Desktop, older Cursor)
-
-Install the CLI:
-
-```bash
-uv tool install bigrag
-# or: pip install bigrag
-```
-
-Run directly:
-
-```bash
-BIGRAG_URL=https://bigrag.example.com \
-BIGRAG_API_KEY=bigrag_sk_... \
-bigrag-mcp
-```
-
-### Flags
-
-| Flag | Default | Notes |
-|------|---------|-------|
-| `--base-url` | `http://localhost:4000` | also read from `BIGRAG_URL` |
-| `--api-key` | _(none)_ | also read from `BIGRAG_API_KEY` |
-| `--transport` | `stdio` | alt: `streamable-http` |
-| `--port` | `6101` | for streamable-http only |
-
-For `streamable-http`, `--port` sets the FastMCP bind port. The stdio transport ignores it.
-
-Scope is discovered on startup via `GET /v1/auth/whoami`. If the key is pinned to a collection, the CLI registers the scoped toolset automatically.
-
-### Claude Desktop Config
-
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+For a client that takes a URL and headers, such as Cursor:
 
 ```json
 {
   "mcpServers": {
     "bigrag": {
-      "command": "bigrag-mcp",
-      "env": {
-        "BIGRAG_URL": "https://bigrag.example.com",
-        "BIGRAG_API_KEY": "bigrag_sk_..."
-      }
+      "url": "https://rag.example.com/mcp",
+      "headers": { "Authorization": "Bearer bigrag_sk_..." }
     }
   }
 }
 ```
 
-Restart Claude Desktop. The server appears under the tools icon with the tools registered for that key's scope.
+With Claude Code:
+
+```bash
+claude mcp add --transport http bigrag https://rag.example.com/mcp --header "Authorization: Bearer bigrag_sk_..."
+```
+
+## stdio
+
+`bigrag mcp` is a subcommand of the same `bigrag` binary. It serves MCP on stdin and stdout and calls a bigRAG server's `/v1` API with your key.
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `-url` | `BIGRAG_URL`, else `http://localhost:4000` | The bigRAG server to call. |
+| `-api-key` | `BIGRAG_API_KEY` | The API key. |
+
+Flags take one dash or two: `--url` works too. On start it asks the server who the key belongs to; a key pinned to a collection gets the scoped tools. Each call to the server times out after 60 seconds.
+
+To run it, you need the `bigrag` binary on the machine with the MCP client. Build it with `go build -o bigrag ./server` from a checkout, or run it from the image:
+
+```bash
+docker run --rm -i -e BIGRAG_API_KEY=bigrag_sk_... yoginth/bigrag mcp --url https://rag.example.com
+```
+
+### Claude Desktop
+
+Add bigRAG to `claude_desktop_config.json` (on macOS in `~/Library/Application Support/Claude/`, on Windows in `%APPDATA%\Claude\`):
+
+```json
+{
+  "mcpServers": {
+    "bigrag": {
+      "command": "bigrag",
+      "args": ["mcp", "--url", "https://rag.example.com"],
+      "env": { "BIGRAG_API_KEY": "bigrag_sk_..." }
+    }
+  }
+}
+```
+
+Or with Docker:
+
+```json
+{
+  "mcpServers": {
+    "bigrag": {
+      "command": "docker",
+      "args": ["run", "--rm", "-i", "-e", "BIGRAG_API_KEY", "yoginth/bigrag", "mcp", "--url", "https://rag.example.com"],
+      "env": { "BIGRAG_API_KEY": "bigrag_sk_..." }
+    }
+  }
+}
+```
+
+Restart Claude Desktop. bigRAG's tools appear under the tools menu.
 
 ## Tools
 
-All tools are thin wrappers around `/v1/*` endpoints. They honor the same auth and scopes as any other API client.
+A key that isn't pinned gets eight tools:
 
-The `query` and `multi_collection_query` tools accept `skip_cache` when an MCP client needs a live retrieval instead of Redis query-cache reuse.
+| Tool | Arguments | What it does |
+| --- | --- | --- |
+| `list_collections` | `limit` (up to 100), `offset` | Lists collections. |
+| `get_collection` | `name` | A collection's settings: embedding model, chunking, search defaults. |
+| `get_collection_stats` | `name` | Document, chunk and token counts. |
+| `query` | `collection`, `query`, `top_k`, `search_mode`, `min_score`, `rerank`, `filters`, `skip_cache` | The main tool: the chunks that best answer a question. |
+| `multi_collection_query` | `collections`, `query`, and the same options | Searches several collections at once. |
+| `list_documents` | `collection`, `limit`, `offset`, `status` | Lists a collection's documents. |
+| `get_document` | `collection`, `document_id` | One document's details. |
+| `get_document_chunks` | `collection`, `document_id`, `limit`, `offset` | A document's chunks, in order. |
 
-### Full-workspace key
+A key pinned to a collection gets six: `get_collection`, `get_collection_stats`, `query`, `list_documents`, `get_document` and `get_document_chunks`, without the `collection` or `name` argument. There is no `list_collections` or `multi_collection_query`.
 
-| Tool | Calls | Purpose |
-|------|-------|---------|
-| `list_collections` | `GET /v1/collections` | Discover what's available. |
-| `get_collection` | `GET /v1/collections/{name}` | Embedding / chunking config. |
-| `get_collection_stats` | `GET /v1/collections/{name}/stats` | Document/chunk/token counts. |
-| `query` | `POST /v1/collections/{name}/query` | **Main tool** — top-k chunks for a question. |
-| `multi_collection_query` | `POST /v1/query` | Search several collections in parallel. |
-| `list_documents` | `GET /v1/collections/{name}/documents` | Paginate documents. |
-| `get_document` | `GET /v1/collections/{name}/documents/{id}` | Metadata for one document. |
-| `get_document_chunks` | `GET /v1/collections/{name}/documents/{id}/chunks` | All chunks of a document. |
+Tool calls go through the same API rules as any other request: scopes, the collection pin, the key's tenant, and the access log. `search_mode`, `filters` and the rest work as in [Search](/docs/concepts/search). `skip_cache` embeds the query again instead of reading the query embedding cache.
 
-### Collection-pinned key
+## An exchange
 
-Local stdio registers six tools minus `list_collections` and `multi_collection_query`, with the `collection` / `name` argument removed because it is pre-bound from the key's scope. Remote HTTP advertises the same eight tool names as a full-workspace key, but scoped-key calls that would cross collection boundaries fail with 403.
-
-## Example Interaction
-
-Once configured:
-
-> **User:** What does our runbook say about Postgres failover?
+> **You:** What does our runbook say about Postgres failover?
 >
-> **Model:** _(invokes `query` with `collection: runbooks`, `query: "Postgres failover procedure"`, `top_k: 5`)_
->
-> _(receives top-5 chunks; synthesises an answer citing `document_id`s)_
+> **Model:** _calls `query` with `collection: "runbooks"`, `query: "Postgres failover procedure"`, `top_k: 5`, reads the chunks, and answers citing their `document_id`s._
 
-## Limitations
+## Limits
 
-- Ingestion (upload and webhooks) is intentionally not exposed — MCP tools target retrieval workflows. Use the HTTP API, a language SDK, or the admin UI for writes.
-- Operator status polling endpoints are not wrapped — MCP tools are request/response retrieval helpers.
-- OAuth 2.0 flows are not implemented. Remote HTTP clients must send `Authorization: Bearer ...`; URL query-token authentication is not accepted on `/mcp`.
+- The tools read and search. Uploads, deletes and settings go through the [API](/docs/api-reference/documents), the SDKs or the admin UI.
+- There is no OAuth: clients must send the key as a Bearer header. A key in the URL isn't accepted.
