@@ -1,2 +1,5 @@
-.source/
-.next/
+/node_modules
+/.output/
+/.nitro/
+/.source/
+/.tanstack/
