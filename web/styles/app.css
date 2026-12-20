@@ -1,0 +1,481 @@
+@layer theme, base, components, utilities;
+
+@import "tailwindcss";
+@import "sonner/dist/styles.css" layer(components);
+
+@custom-variant icons (& svg);
+
+@custom-variant cells (& :is(th, td));
+@custom-variant body-cells (& td);
+@custom-variant head-cells (& thead th);
+@custom-variant row-heads (& tbody th);
+@custom-variant body-rows (& tbody tr);
+@custom-variant terms (& dt);
+@custom-variant defs (& dd);
+
+@utility grid-cols-facts {
+  grid-template-columns: max-content 1fr;
+}
+
+@utility grid-cols-auto-sm {
+  grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(--spacing(55), 100%), 1fr)
+    );
+}
+@utility grid-cols-auto-md {
+  grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(--spacing(80), 100%), 1fr)
+    );
+}
+@utility grid-cols-auto-lg {
+  grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(--spacing(115), 100%), 1fr)
+    );
+}
+
+@theme {
+  --color-canvas: light-dark(var(--color-white), var(--color-zinc-950));
+  --color-surface: light-dark(var(--color-zinc-50), var(--color-zinc-900));
+  --color-raised: light-dark(var(--color-zinc-100), var(--color-zinc-800));
+  --color-thumb: light-dark(var(--color-white), var(--color-zinc-700));
+  --color-ink: light-dark(var(--color-zinc-900), var(--color-zinc-100));
+  --color-ink-muted: light-dark(var(--color-zinc-600), var(--color-zinc-400));
+  --color-ink-faint: light-dark(
+    var(--color-zinc-500),
+    color-mix(in oklab, var(--color-zinc-400) 60%, var(--color-zinc-500))
+  );
+  --color-ink-subtle: light-dark(var(--color-zinc-400), var(--color-zinc-500));
+  --color-line: light-dark(
+    var(--color-zinc-200),
+    color-mix(in oklab, var(--color-zinc-800) 65%, var(--color-zinc-700))
+  );
+  --color-line-strong: light-dark(var(--color-zinc-300), var(--color-zinc-700));
+  --color-field-line: light-dark(
+    color-mix(in oklab, var(--color-zinc-400) 50%, var(--color-zinc-500)),
+    var(--color-zinc-500)
+  );
+
+  --radius-card: var(--radius-lg);
+
+  --color-accent: light-dark(var(--color-zinc-900), var(--color-zinc-100));
+  --color-accent-strong: light-dark(var(--color-zinc-950), var(--color-white));
+  --color-accent-soft: light-dark(
+    var(--color-zinc-200),
+    color-mix(in oklab, var(--color-zinc-700) 60%, var(--color-zinc-800))
+  );
+  --color-accent-ink: light-dark(var(--color-white), var(--color-zinc-950));
+
+  --color-ok: light-dark(var(--color-green-800), var(--color-green-400));
+  --color-ok-soft: light-dark(
+    var(--color-green-50),
+    color-mix(in oklab, var(--color-green-400) 10%, transparent)
+  );
+  --color-ok-line: light-dark(
+    var(--color-green-200),
+    color-mix(in oklab, var(--color-green-400) 30%, transparent)
+  );
+  --color-warn: light-dark(var(--color-amber-800), var(--color-amber-400));
+  --color-warn-soft: light-dark(
+    var(--color-amber-50),
+    color-mix(in oklab, var(--color-amber-400) 10%, transparent)
+  );
+  --color-warn-line: light-dark(var(--color-amber-500), var(--color-amber-600));
+  --color-bad: light-dark(var(--color-red-700), var(--color-red-400));
+  --color-bad-soft: light-dark(
+    var(--color-red-50),
+    color-mix(in oklab, var(--color-red-400) 10%, transparent)
+  );
+  --color-bad-line: light-dark(var(--color-red-400), var(--color-red-600));
+  --color-info: light-dark(var(--color-sky-700), var(--color-sky-400));
+  --color-info-soft: light-dark(
+    var(--color-sky-50),
+    color-mix(in oklab, var(--color-sky-400) 10%, transparent)
+  );
+  --color-info-line: light-dark(var(--color-sky-300), var(--color-sky-600));
+  --color-mute: light-dark(var(--color-zinc-600), var(--color-zinc-400));
+  --color-mute-soft: light-dark(var(--color-zinc-100), var(--color-zinc-800));
+  --color-mute-line: light-dark(var(--color-zinc-300), var(--color-zinc-600));
+  --color-backdrop: color-mix(in oklab, var(--color-black) 40%, transparent);
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  svg {
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+  [popover] {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    inset: auto;
+    color: inherit;
+  }
+
+  ::backdrop {
+    transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  [data-closing]::backdrop {
+    opacity: 0;
+    transition-duration: 120ms;
+    transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+  }
+  @starting-style {
+    :is(dialog[open], :popover-open)::backdrop {
+      opacity: 0;
+    }
+  }
+
+  html,
+  body {
+    background: var(--color-canvas);
+  }
+
+  body {
+    min-height: 100svh;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: var(--tracking-tight);
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  p a,
+  dd a {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-decoration-color: var(--color-ink-subtle);
+    text-underline-offset: 2px;
+  }
+  a:hover {
+    color: var(--color-accent);
+  }
+  p a:hover,
+  dd a:hover {
+    text-decoration-color: currentColor;
+  }
+
+  code,
+  pre {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  :focus-visible {
+    outline: --spacing(0.5) solid var(--color-accent);
+    outline-offset: --spacing(0.5);
+  }
+
+  input:where(
+    :not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="submit"],
+      [type="button"],
+      [type="hidden"],
+      [type="range"]
+    )
+  ),
+  select {
+    display: block;
+    inline-size: 100%;
+    max-inline-size: --spacing(112);
+    block-size: --spacing(8);
+    padding: 0 --spacing(2.5);
+    border: thin solid var(--color-field-line);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+
+    &::placeholder {
+      color: var(--color-ink-faint);
+    }
+    &:focus {
+      border-color: var(--color-accent);
+      outline: thin solid var(--color-accent);
+      outline-offset: 0;
+      box-shadow: 0 0 0 --spacing(1) var(--color-accent-soft);
+    }
+    &:disabled {
+      opacity: 0.6;
+    }
+  }
+  [data-dense]
+    :where(
+      input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="submit"],
+        [type="button"],
+        [type="hidden"],
+        [type="range"]
+      ),
+      select
+    ) {
+    inline-size: auto;
+    block-size: --spacing(8);
+    font-size: var(--text-xs);
+  }
+
+  select:not([multiple], [size]) {
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+    appearance: none;
+    padding-inline-end: --spacing(8);
+    background-image: var(--chevron);
+    background-repeat: no-repeat;
+    background-position: right --spacing(2.5) center;
+    background-size: --spacing(4);
+    cursor: pointer;
+
+    &:disabled {
+      cursor: default;
+    }
+    &:hover:not(:focus, :disabled) {
+      border-color: var(--color-ink-muted);
+    }
+  }
+
+  @supports (appearance: base-select) {
+    select:not([multiple], [size]) {
+      appearance: base-select;
+      min-inline-size: --spacing(32);
+      display: flex;
+      align-items: center;
+      gap: --spacing(1.5);
+      padding-inline-end: --spacing(2.5);
+      background-image: none;
+
+      &::picker-icon {
+        content: "";
+        inline-size: --spacing(4);
+        block-size: --spacing(4);
+        background: var(--color-ink-muted);
+        mask: var(--chevron) center / contain no-repeat;
+        transition: rotate var(--default-transition-duration);
+      }
+      &:open::picker-icon {
+        rotate: 180deg;
+      }
+      &:open,
+      &:open:hover {
+        border-color: var(--color-accent);
+        outline: thin solid var(--color-accent);
+        outline-offset: 0;
+        box-shadow: 0 0 0 --spacing(1) var(--color-accent-soft);
+      }
+
+      &::picker(select) {
+        appearance: base-select;
+        margin-block: --spacing(1);
+        padding: --spacing(1);
+        border: thin solid var(--color-line);
+        border-radius: var(--radius-lg);
+        background: var(--color-canvas);
+        box-shadow: var(--shadow-lg);
+        transition: opacity var(--default-transition-duration);
+      }
+
+      option {
+        padding: --spacing(1.5);
+        border-radius: var(--radius-md);
+        cursor: pointer;
+
+        &:hover,
+        &:focus-visible {
+          background: var(--color-raised);
+          outline: 0;
+        }
+        &::checkmark {
+          order: 1;
+          margin-inline-start: auto;
+          content: "";
+          inline-size: --spacing(4);
+          block-size: --spacing(4);
+          background: var(--color-accent);
+          mask: var(--check) center / contain no-repeat;
+        }
+      }
+    }
+
+    @starting-style {
+      select:not([multiple], [size])::picker(select) {
+        opacity: 0;
+      }
+    }
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    margin-block-start: --spacing(0.5);
+    inline-size: --spacing(4);
+    block-size: --spacing(4);
+    accent-color: var(--color-accent);
+  }
+  label {
+    cursor: default;
+  }
+
+  fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    padding: 0;
+  }
+
+  table {
+    inline-size: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  th {
+    text-align: start;
+    font-weight: var(--font-weight-medium);
+  }
+}
+
+@layer components {
+  [data-shell] {
+    @variant lg {
+      grid-template-columns: --spacing(60) minmax(0, 1fr);
+    }
+  }
+
+  #sidebar {
+    max-inline-size: 85vw;
+
+    &::backdrop {
+      background: var(--color-backdrop);
+    }
+  }
+
+  #account-menu {
+    max-inline-size: calc(100vw - --spacing(8));
+  }
+}
+
+@layer components {
+  [data-logs] {
+    [data-tone="0"] {
+      --tone: light-dark(var(--color-indigo-700), var(--color-indigo-400));
+    }
+    [data-tone="1"] {
+      --tone: light-dark(var(--color-teal-700), var(--color-teal-400));
+    }
+    [data-tone="2"] {
+      --tone: light-dark(var(--color-amber-700), var(--color-amber-400));
+    }
+    [data-tone="3"] {
+      --tone: light-dark(var(--color-rose-700), var(--color-rose-400));
+    }
+    [data-tone="4"] {
+      --tone: light-dark(var(--color-sky-700), var(--color-sky-400));
+    }
+    [data-tone="5"] {
+      --tone: light-dark(var(--color-purple-700), var(--color-purple-400));
+    }
+    [data-tone="6"] {
+      --tone: light-dark(var(--color-lime-700), var(--color-lime-400));
+    }
+    [data-tone="7"] {
+      --tone: light-dark(var(--color-orange-700), var(--color-orange-400));
+    }
+
+    mark {
+      background: light-dark(
+        var(--color-amber-200),
+        color-mix(in oklab, var(--color-amber-400) 35%, transparent)
+      );
+    }
+  }
+}
+
+@theme {
+  --color-chart-1: var(--color-green-600);
+  --color-chart-2: light-dark(var(--color-blue-600), var(--color-blue-500));
+  --color-chart-3: var(--color-teal-600);
+  --color-chart-4: light-dark(var(--color-violet-600), var(--color-violet-500));
+  --color-chart-green: var(--color-chart-1);
+  --color-chart-blue: var(--color-chart-2);
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-control: 0.8125rem;
+  --text-control--line-height: 1.25rem;
+}
+
+@utility grid-cols-stats {
+  grid-template-columns: repeat(auto-fit, minmax(--spacing(45), 1fr));
+}
+
+@layer components {
+  [data-chart] {
+    vector-effect: non-scaling-stroke;
+  }
+  [data-chart="grid"] {
+    fill: none;
+    stroke: var(--color-line);
+    stroke-width: 1;
+  }
+  [data-chart="base"] {
+    fill: none;
+    stroke: var(--color-line-strong);
+    stroke-width: 1;
+  }
+  [data-chart="line"] {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  [data-chart="line"][data-thin] {
+    stroke-width: 1.25;
+  }
+  [data-chart="area"] {
+    fill: currentColor;
+    fill-opacity: 0.14;
+    stroke: none;
+  }
+  [data-chart="bars"] {
+    fill: currentColor;
+    stroke: none;
+  }
+  [data-chart="limit"] {
+    fill: none;
+    stroke: var(--color-ink-subtle);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
+  [data-chart="deploy"] {
+    fill: none;
+    stroke: var(--color-info);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+  }
+}
