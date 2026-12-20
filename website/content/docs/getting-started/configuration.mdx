@@ -1,118 +1,131 @@
 ---
 title: Configuration
-description: Bootstrap bigRAG, then manage runtime settings from the admin UI.
+description: Every environment variable bigRAG reads at startup, and every runtime setting you change in the admin UI.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+bigRAG has two kinds of configuration:
 
-bigRAG uses a UI-first configuration model. Operators provide only the wiring needed before the API can read Postgres, then admins manage product/runtime settings from `/settings` and `/models`.
+- **Environment variables**, read once at startup. They say where bigRAG is reached, where Postgres and docling-serve are, and hold the two keys. There is no config file.
+- **Runtime settings**, kept in Postgres and changed under **Settings** in the admin UI or with [`PUT /v1/admin/settings`](/docs/api-reference/instance-settings). Every process picks up a change within moments, without a restart.
 
-Auth is admin accounts + session cookies and minted `bigrag_sk_…` API keys — see [Authentication](/docs/api-reference/authentication).
+## Environment variables
 
-## Bootstrap config
+A bad value stops `bigrag` with exit status 78 and a message that names the variable. Blank values count as unset.
 
-Bootstrap config is the small set of values the API needs before it can connect to the database and decrypt saved settings.
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `BIGRAG_URL` | required | The address people and clients reach bigRAG at, such as `https://rag.example.com`. Requests for any other host are refused, cookie requests that change something must come from this origin (or a `cors_origins` entry), and the session cookie is `Secure` when it is `https`. |
+| `BIGRAG_SECRET_KEY` | required | At least 32 bytes. Derives the first-run setup code. Make one with `openssl rand -hex 64`. |
+| `BIGRAG_SECRETS_KEY` | required | Standard base64 of 32 random bytes. Seals provider keys, webhook secrets, connector credentials and the embedding cache with AES-256-GCM. Make one with `openssl rand -base64 32`. Losing it loses those secrets; see [Encryption](/docs/deployment/encryption). |
+| `BIGRAG_DATABASE_URL` | `postgres://bigrag:bigrag@localhost:5432/bigrag?sslmode=disable` | Postgres 18 with the `vector` extension available. Keep `sslmode=require` or stricter for a hosted database. |
+| `PORT` | `4000` | The HTTP port. |
+| `BIGRAG_WEB_DIR` | unset | The built admin UI, a folder holding `index.html`. Unset serves the API only. The Docker image sets `/bigrag/web`. |
+| `BIGRAG_LOG` | `info` | `debug`, `info`, `warn` or `error`. Logs are text in a terminal and JSON otherwise. |
+| `BIGRAG_DOCLING_URL` | `http://localhost:5001` | docling-serve's address. |
+| `BIGRAG_DOCLING_API_KEY` | unset | Sent to docling-serve as `X-Api-Key`, when it has one. |
+| `BIGRAG_UPLOAD_DIR` | `./data/uploads` | Where uploaded files wait to be ingested, when uploads aren't staged in S3. The image sets `/bigrag/data/uploads`. |
+| `BIGRAG_STORAGE_S3_BUCKET` | unset | Stage uploads in this S3 or R2 bucket instead of on disk. Required when any other `BIGRAG_STORAGE_S3_` variable is set. |
+| `BIGRAG_STORAGE_S3_ENDPOINT` | unset | An S3-compatible endpoint, such as `https://<account>.r2.cloudflarestorage.com`. Unset uses AWS. |
+| `BIGRAG_STORAGE_S3_REGION` | unset | The bucket's region. |
+| `BIGRAG_STORAGE_S3_PREFIX` | unset | A key prefix for staged files. |
+| `BIGRAG_STORAGE_S3_ACCESS_KEY_ID` | unset | Set with the secret below, or leave both unset to use the default AWS credentials. |
+| `BIGRAG_STORAGE_S3_SECRET_ACCESS_KEY` | unset | |
+| `BIGRAG_STORAGE_S3_FORCE_PATH_STYLE` | `false` | `true` for path-style URLs, as MinIO needs. |
+| `BIGRAG_EMBEDDING_API_KEY` | unset | Used as the `embedding_api_key` runtime setting until one is saved. |
+| `BIGRAG_CHAT_API_KEY` | unset | Used as the `chat_api_key` runtime setting until one is saved. |
+| `BIGRAG_WORKERS` | `4` | Documents one process ingests at once, from 0 to 256. `0` runs no ingestion workers in this process. See [Scaling](/docs/deployment/scaling). |
+| `BIGRAG_VERSION` | `dev` | The version shown in the UI and in `/health`. The image sets it. |
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BIGRAG_ENV` | `dev` or `prod`. Production mode enforces safe startup checks. | `dev` |
-| `BIGRAG_LOG_LEVEL` | Backend log level: `debug`, `info`, `warning`, or `error`. | `info` |
-| `BIGRAG_LOG_FORMAT` | Backend log renderer: `text` for local terminals with escaped control characters or `json` for log shippers. | `text` |
-| `BIGRAG_HOST` | API bind address. | `127.0.0.1` |
-| `BIGRAG_PORT` | API bind port. | `4000` |
-| `BIGRAG_WORKERS` | Uvicorn process count. | `1` |
-| `BIGRAG_DATABASE_URL` | Postgres connection URL. | `postgres://bigrag:bigrag@localhost:5432/bigrag?sslmode=disable` |
-| `BIGRAG_DB_POOL_MIN` | Minimum Postgres pool size. | `5` |
-| `BIGRAG_DB_POOL_MAX` | Maximum Postgres pool size. | `20` |
-| `BIGRAG_MIGRATION_TIMEOUT_SECONDS` | Startup migration timeout. Set `0` to disable the timeout. | `60` |
-| `BIGRAG_REDIS_URL` | Redis connection URL. | `redis://localhost:6379/0` |
-| `BIGRAG_MASTER_KEY` | Fernet key for encrypted provider secrets, instance-setting secrets, embedding-cache rows, and Redis cache payloads. Required for production. | — |
-| `BIGRAG_MASTER_KEY_PREVIOUS` | JSON array of old Fernet keys during staged key rotation. | `[]` |
-| `BIGRAG_UPLOAD_DIR` | Local ingestion staging directory. | `./data/uploads` |
-| `BIGRAG_TURBOPUFFER_API_KEY` | Bootstrap Turbopuffer API key. Saved admin settings override it. | — |
-| `BIGRAG_TURBOPUFFER_BASE_URL` | Optional bootstrap Turbopuffer-compatible base URL. | — |
-| `BIGRAG_TURBOPUFFER_REGION` | Bootstrap Turbopuffer region slug. | `aws-us-east-1` |
-| `BIGRAG_TURBOPUFFER_NAMESPACE_PREFIX` | Bootstrap Turbopuffer namespace prefix. | `bigrag_` |
-| `BIGRAG_CONVERSION_DEVICE` | Docling inference device for OCR and layout models. Use `cpu`, `auto`, `cuda`, `cuda:0`, `mps`, or `xpu`. | `cpu` |
+`bigrag mcp` reads two more, as defaults for its flags: `BIGRAG_URL` and `BIGRAG_API_KEY`. See [MCP](/docs/sdks/mcp).
 
-**Two variables to note:**
-
-- `BIGRAG_DATABASE_URL` preserves Postgres `sslmode` settings. Use `sslmode=require`, `verify-ca`, or `verify-full` for hosted Postgres TLS; use `sslmode=disable` only for local or trusted private networks.
-- `BIGRAG_MASTER_KEY_PREVIOUS` is dual-read during rotation for encrypted secrets and API-key hash lookup. Keep old keys there until encrypted rows and minted API keys have been rewritten or replaced.
-
-The admin UI has one frontend bootstrap value: point it at the API with `VITE_BIGRAG_URL` at build/dev time or `BIGRAG_URL` in the app container when frontend and backend are deployed separately.
-
-## Worker
-
-Run background jobs with `bigrag-worker`. The worker reads the same `BIGRAG_` environment and accepts these flags:
-
-| Flag | Purpose |
-|------|---------|
-| `--processes` | Number of Dramatiq worker processes |
-| `--threads` | Threads per process |
-| `--queues` | Queue names to consume |
-| `--config` | Path to a TOML bootstrap file |
-
-The worker parent runs database migrations once before spawning Dramatiq processes; child processes skip migration bootstrap. The local dev script and Docker Compose default to `BIGRAG_WORKER_PROCESSES=5` and `BIGRAG_WORKER_THREADS=8`.
-
-## TOML bootstrap file
-
-The CLI can also read a `bigrag.toml` file. Keep this file to bootstrap wiring:
-
-```toml
-env = "prod"
-log_level = "info"
-log_format = "json"
-host = "0.0.0.0"
-port = 4000
-workers = 1
-
-database_url = "postgres://bigrag:change-me@postgres:5432/bigrag?sslmode=disable"
-redis_url = "redis://redis:6379/0"
-
-master_key = "generate-a-fernet-key"
-master_key_previous = []
-
-upload_dir = "./data/uploads"
-conversion_device = "cpu"
-```
-
-Environment variables override TOML values. CLI flags passed to `python -m bigrag.main` override both.
+Docker Compose also reads `BIGRAG_IMAGE`, `BIGRAG_PORT` (the host port, `4000`), `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` from `.env`. See [Docker](/docs/deployment/docker).
 
 ## Runtime settings
 
-After the first admin account exists, the admin UI sends first-run operators to `/onboarding` to create one verified embedding preset and save Turbopuffer settings. The Turbopuffer step's **Save and Finish** action saves the vector settings and opens `/overview`.
+Each setting has a default, so a new instance needs none of them. A saved value wins over the default; **Reset** puts the default back. Secret settings are sealed with `BIGRAG_SECRETS_KEY` and never shown again: the API reports only whether one is set.
 
-Later, manage settings at:
+A list is a JSON array of strings, or one string split on commas and new lines.
 
-| Location | What you configure |
-|----------|--------------------|
-| `/settings` | Platform runtime settings |
-| `/settings?tab=account` | Account settings |
-| `/settings?tab=health` | Dependency health |
-| `/settings?tab=security` | Trusted proxies, provider URL allow-lists, embedding-cache mode, and private-network escape hatches. CORS origins and session-cookie policy are still supported, but managed from deployment config or the instance settings API instead of the Security tab. |
-| `/settings?tab=data` | Upload limits, OCR, queue depth, webhook delivery limits, and retention windows. |
-| `/settings?tab=vector_store` | Turbopuffer API key, public-region dropdown, namespace prefix, and optional compatible base URL for vector, keyword, and hybrid retrieval. |
-| `/models` | Default embedding provider, model, dimension, key, base URL, cache TTLs, chat provider, chat model, temperature, history count, and context budget. |
+### Security
 
-Turbopuffer is the search backend for every collection. Settings are stored in Postgres in the `instance_settings` table; secret settings are encrypted with `BIGRAG_MASTER_KEY` and redacted on read.
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `cors_origins` | string list | `[]` |  | Browser origins allowed to call the API with credentials. |
+| `trusted_proxies` | string list | `[]` |  | CIDR ranges trusted for forwarded client IP headers. |
+| `session_cookie_secure` | bool | `false` |  | Send the admin session cookie only over HTTPS. |
+| `session_cookie_samesite` | select | `lax` | `lax`, `strict`, `none` | Browser SameSite policy for admin sessions. |
+| `session_cookie_domain` | string | none |  | Optional cookie domain for split frontend and API deployments. |
+| `allowed_embedding_base_urls` | string list | `[]` |  | Explicit external embedding endpoints allowed by outbound URL policy. |
+| `allow_private_embedding_base_urls` | bool | `false` |  | Allow embedding endpoints on private networks. |
+| `allowed_chat_base_urls` | string list | `[]` |  | Explicit external chat endpoints allowed by outbound URL policy. |
+| `allow_private_chat_base_urls` | bool | `false` |  | Allow chat endpoints on private networks. |
+| `allow_local_webhooks` | bool | `false` |  | Allow webhook delivery to loopback URLs. |
+| `embedding_cache_mode` | select | `encrypted` | `encrypted`, `disabled` | Persistent chunk embedding cache behavior. |
 
-`BIGRAG_CHAT_API_KEY` can seed a default instance chat credential for OpenAI's standard API endpoint. For non-default `chat_base_url` values, configure a saved chat key in the admin UI or pass `provider_api_key` on chat requests so the instance fallback key is never sent to a custom provider.
+### Ingestion
 
-The same settings are available through [`/v1/admin/settings`](/docs/api-reference/instance-settings). Database-backed admin settings apply immediately on save. Turbopuffer connection changes validate the new target before saving, then swap the runtime client in place where applicable.
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `max_upload_size_mb` | int | `64` | 1 to 1024 | Maximum size for a single uploaded document in MB. |
+| `max_batch_upload_size_mb` | int | `128` | 1 to 102400 | Maximum aggregate size for a batch upload in MB. |
+| `max_upload_session_files` | int | `10000` | 1 to 100000 | Maximum files accepted by a resumable upload session. |
+| `max_upload_session_size_mb` | int | `102400` | 1 to 1048576 | Maximum aggregate size for a resumable upload session in MB. |
+| `conversion_ocr_enabled` | bool | `true` |  | Run OCR on scanned pages and images when converting documents. |
+| `conversion_timeout` | int | `300` | 10 to 86400 | Document conversion timeout in seconds. |
+| `ingestion_batch_size` | int | `512` | 1 to 4096 | Chunks embedded and inserted per batch; batches run in parallel up to the embedding concurrency. |
+| `max_vector_upsert_count` | int | `1000` | 1 to 1000000 | Maximum vectors accepted by one raw vector upsert request. |
+| `max_vector_delete_count` | int | `10000` | 1 to 1000000 | Maximum vector IDs accepted by one raw vector delete request. |
+| `max_vector_text_chars` | int | `100000` | 0 to 10000000 | Maximum text characters accepted on one raw vector entry. |
+| `max_vector_metadata_bytes` | int | `65536` | 0 to 10485760 | Maximum JSON metadata bytes accepted on one raw vector entry. |
 
-<Callout type="info">
-Bootstrap Turbopuffer environment variables are useful for managed deploy templates. Values saved from the admin UI are stored in Postgres and override bootstrap defaults for both API and worker processes.
-</Callout>
+### Queue
 
-## CLI flags
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `queue_max_depth` | int | `10000` | 1 to 10000000 | Maximum pending ingestion jobs before uploads are rejected. |
+| `connector_max_delete_percent` | int | `50` | 1 to 100 | Maximum percent of a connector source's tracked files one sync may remove before the deletion phase is aborted as a safety check. |
+| `connector_download_concurrency` | int | `10` | 1 to 64 | Concurrent file downloads per connector sync page. |
 
-`python -m bigrag.main` accepts bootstrap overrides:
+### Search and embedding
 
-```bash
---config PATH            Path to bigrag.toml
---host HOST              Override server host
---port PORT              Override server port
---database-url URL       Override Postgres URL
---redis-url URL          Override Redis URL
-```
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `embedding_concurrency` | int | `8` | 1 to 1024 | Ceiling on concurrent embedding requests per endpoint; the limiter backs off below this on rate limits and recovers toward it. |
+| `query_embedding_cache_ttl` | int | `300` | 0 to 604800 | Query embedding cache TTL in seconds. |
+| `embedding_provider` | select | `openai` | `openai`, `openai_compatible`, `cohere`, `voyage` | Fallback embedding provider for collections created without a preset. |
+| `embedding_model` | string | `text-embedding-3-small` |  | Fallback embedding model for collections created without a preset. |
+| `embedding_dimension` | int | `1536` | 64 to 4096 | Fallback vector dimension for collections created without a preset. |
+| `embedding_base_url` | string | none |  | Optional fallback OpenAI-compatible embedding base URL. |
+| `embedding_api_key` | secret | none |  | Optional fallback provider key for collections created without a preset. |
+
+### Chat
+
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `chat_provider` | select | `openai` | `openai`, `openai_compatible` | Default provider for chat answers. |
+| `chat_model` | string | `gpt-4.1` |  | Default model for chat answers. |
+| `chat_base_url` | string | none |  | Optional OpenAI-compatible chat API base URL. |
+| `chat_temperature` | float | `0.2` | 0 to 2 | Default sampling temperature for chat completions. |
+| `chat_max_context_chars` | int | `120000` | 1000 to 2000000 | Retrieved source characters included in model context. |
+| `chat_api_key` | secret | none |  | Instance provider key for chat answers when the request and the user's preferences carry none. |
+
+### Webhooks
+
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `webhook_delivery_timeout` | int | `10` | 1 to 300 | Webhook delivery timeout in seconds. |
+| `webhook_retry_delays` | int list | `[10, 30, 90]` |  | Webhook retry delays in seconds. |
+| `webhook_max_count` | int | `50` | 0 to 10000 | Maximum configured webhooks per instance. |
+
+### Retention
+
+| Key | Type | Default | Allowed | What it does |
+| --- | --- | --- | --- | --- |
+| `query_log_retention_days` | int | `90` | 1 to 3650 | Days to keep query logs. |
+| `access_log_retention_days` | int | `90` | 1 to 3650 | Days to keep access logs. |
+| `webhook_delivery_retention_days` | int | `90` | 1 to 3650 | Days to keep webhook delivery attempts. |
+| `upload_session_item_retention_hours` | int | `168` | 1 to 87600 | Hours to keep upload-session item history. |
+| `embedding_cache_retention_days` | int | `30` | 0 to 3650 | Days to keep persistent embedding-cache rows after last use. |
+| `embedding_cache_max_rows` | int | `0` | 0 to 1000000000 | Maximum embedding-cache rows to keep (0 = unlimited); least-recently-used rows are evicted. |
+
+Collections can override the search defaults (`default_top_k`, `default_search_mode`, `default_min_score`) and the embedding model; see [Collections](/docs/concepts/collections). The outbound URL settings are explained under [Security](/docs/concepts/security), and the caches under [Embeddings](/docs/concepts/embeddings#caches).

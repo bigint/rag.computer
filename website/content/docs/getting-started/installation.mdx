@@ -1,109 +1,109 @@
 ---
 title: Installation
-description: Install and run bigRAG using Docker Compose or from source.
+description: Run bigRAG with Docker Compose, or from a checkout with bin/setup and bin/dev.
 ---
 
-import { Tabs, Tab } from "fumadocs-ui/components/tabs";
-import { Steps, Step } from "fumadocs-ui/components/steps";
-import { Callout } from "fumadocs-ui/components/callout";
+bigRAG is one Go binary, `bigrag`. It needs Postgres 18 with pgvector, and docling-serve to convert documents such as PDF and DOCX. Docker Compose runs all three.
 
-## Prerequisites
+## What you need
 
-- **Docker** and **Docker Compose** (recommended)
-- **Python 3.12+** and [**uv**](https://docs.astral.sh/uv/) (for running the backend from source)
-- An **OpenAI**, **Cohere**, **Voyage**, or OpenAI-compatible API key for embeddings
-- A **Turbopuffer** API key for managed vector, keyword, and hybrid search
+- **Docker** with Docker Compose.
+- A key for an embedding provider: OpenAI, Cohere, Voyage, or any OpenAI-compatible endpoint such as Ollama, vLLM or Text Embeddings Inference. You can add it later in the admin UI.
+- Chat answers need an OpenAI or OpenAI-compatible chat model. Reranking needs a Cohere key. Both are optional.
 
-## Install
+## Docker Compose
 
-<Tabs items={["Docker Compose", "From Source"]}>
-<Tab value="Docker Compose">
-
-The fastest way to get started. One command starts the full stack:
+From a checkout of the repository:
 
 ```bash
+git clone https://github.com/bigint/rag.computer
+cd rag.computer
+cp .env.example .env
+sed -i.bak "s|^BIGRAG_SECRET_KEY=.*|BIGRAG_SECRET_KEY=$(openssl rand -hex 64)|; s|^BIGRAG_SECRETS_KEY=.*|BIGRAG_SECRETS_KEY=$(openssl rand -base64 32)|" .env
 docker compose up -d
 ```
 
-This starts:
+This starts three services:
 
-- **bigRAG API** on port `4000` (Swagger docs at `/docs`)
-- **Admin UI** on port `3000`
-- **PostgreSQL** for metadata on port `5432`
-- **Redis** for the ingestion queue on port `6379`
+| Service | Image | Address |
+| --- | --- | --- |
+| `bigrag` | built from the repository's `Dockerfile`, or `yoginth/bigrag` | `http://localhost:4000`, the API and the admin UI |
+| `postgres` | `pgvector/pgvector:1.0.0-pg18-trixie` | private to the Compose network |
+| `docling` | `quay.io/docling-project/docling-serve-cpu:v1.43.0` | private to the Compose network |
 
-Turbopuffer is configured from the admin UI after setup and provides the managed search backend; it is not a local Compose service.
+`bigrag` waits until Postgres and docling-serve are healthy. docling-serve takes a minute or two to start the first time. The schema is created when bigRAG starts; there is nothing to migrate by hand.
 
-Pre-built images are published to Docker Hub:
+The two keys in `.env` are required:
 
-```bash
-docker pull yoginth/bigrag-api:latest
-docker pull yoginth/bigrag-ui:latest
-```
+- `BIGRAG_SECRET_KEY` derives the first-run setup code. At least 32 bytes.
+- `BIGRAG_SECRETS_KEY` seals provider keys, webhook secrets and connector credentials. Base64 of 32 bytes. Keep it: without it, those secrets can't be read. See [Encryption](/docs/deployment/encryption).
 
-Release artifacts use CalVer (`YYYY.M.D`). Docker publishes `latest` for convenience, but production deployments should pin the dated tag from the release they deploy.
+To use the published image instead of building, set `BIGRAG_IMAGE=yoginth/bigrag:latest` in `.env`, or pin a version tag. See [Docker](/docs/deployment/docker).
 
-</Tab>
-<Tab value="From Source">
-
-<Steps>
-<Step>
-### Start infrastructure services
-
-```bash
-docker compose up postgres redis -d
-```
-</Step>
-<Step>
-### Install and run the backend
-
-```bash
-cd api
-uv sync
-uv run python -m bigrag.main
-```
-
-Or with pip:
-
-```bash
-cd api
-python -m venv .venv && source .venv/bin/activate
-pip install -e .
-python -m bigrag.main
-```
-</Step>
-</Steps>
-
-</Tab>
-</Tabs>
-
-## Development Mode
-
-The easiest way to start everything for development:
-
-```bash
-./dev.sh
-```
-
-This script:
-
-1. Kills stale processes on port 4000 and old local `bigrag-worker` processes.
-2. Validates required commands (`docker`, `curl`, `uv`).
-3. Starts Docker services (Postgres and Redis) and waits for readiness.
-4. Installs Python dependencies with `uv`.
-5. Starts the backend with auto-reload and a bounded `/health` startup probe.
-6. Starts `bigrag-worker` with five Dramatiq processes on Redis.
-7. Gracefully stops everything on Ctrl+C.
-
-If the admin UI shows `bigrag-worker is offline`, check the terminal for the colored `work` log stream. Each worker-side log line includes the active Dramatiq process label and PID, such as `worker=worker-1 pid=12345`. Override the local process count with `BIGRAG_WORKER_PROCESSES` and thread count with `BIGRAG_WORKER_THREADS`. A healthy local worker should keep running and `/v1/stats` should report a recent worker heartbeat for the signed-in admin session.
-
-## Verify
+### Check it
 
 ```bash
 curl http://localhost:4000/health
-# → {"status": "ok", "version": "2026.x.y"}
 ```
 
-<Callout type="info">
-  Interactive Swagger docs are available at [http://localhost:4000/docs](http://localhost:4000/docs) once the server is running. Database migrations run automatically on startup.
-</Callout>
+```json
+{ "status": "ok", "version": "dev" }
+```
+
+`/health/ready` also checks Postgres, pgvector, docling-serve and the embedding provider. See [Health](/docs/api-reference/health).
+
+### Get the setup code
+
+A fresh instance has no account. Opening [localhost:4000](http://localhost:4000) shows the first-run page, which asks for a setup code. Print it with:
+
+```bash
+docker compose exec bigrag bigrag setup-code
+```
+
+When bigRAG runs in a terminal it prints the code at startup too. Continue with the [Quickstart](/docs/getting-started/quickstart).
+
+## From a checkout
+
+For working on bigRAG itself. You need Go 1.27.5 or later, Node 24 or later, shellcheck and Docker.
+
+```bash
+bin/setup
+bin/dev
+```
+
+- `bin/setup` downloads the Go modules and installs the pnpm packages of `web/`, `website/` and the TypeScript SDK.
+- `bin/dev` starts Postgres (`bigrag-dev-postgres`) and docling-serve (`bigrag-dev-docling`) in Docker, runs the Go server on port 4001 and the admin UI with Vite on [localhost:3000](http://localhost:3000). Vite sends `/v1`, `/live`, `/health`, `/up` and `/mcp` to Go. Ctrl+C stops the server and Vite; the two containers keep running and are reused next time.
+
+`bin/dev` sets development values for `BIGRAG_URL`, `BIGRAG_SECRET_KEY` and `BIGRAG_SECRETS_KEY`. The server prints the setup code when it starts; `go run ./server setup-code` prints it again. Postgres listens on `127.0.0.1:5432`; set `BIGRAG_DEV_POSTGRES_PORT` to move it.
+
+See [Testing](/docs/development/testing) for `bin/ci`.
+
+## Running the binary yourself
+
+`bigrag` reads its settings from the environment only. Build it with `go build -o bigrag ./server`, point it at a Postgres 18 with the `vector` extension available and at docling-serve, and run `bigrag serve`:
+
+```bash
+export BIGRAG_URL=http://localhost:4000
+export BIGRAG_SECRET_KEY="$(openssl rand -hex 64)"
+export BIGRAG_SECRETS_KEY="$(openssl rand -base64 32)"
+export BIGRAG_DATABASE_URL="postgres://bigrag:bigrag@localhost:5432/bigrag?sslmode=disable"
+export BIGRAG_DOCLING_URL=http://localhost:5001
+./bigrag serve
+```
+
+Without `BIGRAG_WEB_DIR`, it serves the API only. Every variable is listed under [Configuration](/docs/getting-started/configuration).
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `bigrag serve` | Serves the API, the admin UI and MCP, and runs the ingestion workers and the leader's periodic jobs. The default. |
+| `bigrag worker` | Runs the workers and periodic jobs without HTTP. See [Scaling](/docs/deployment/scaling). |
+| `bigrag setup-code` | Prints the first-run setup code. |
+| `bigrag reset-password <email>` | Reads a new password from stdin, sets it and signs the user out everywhere. |
+| `bigrag healthcheck` | Exits 0 when this server's `/up` answers. The image's `HEALTHCHECK` uses it. |
+| `bigrag mcp` | Serves bigRAG's tools over MCP on stdio, calling a remote server. See [MCP](/docs/sdks/mcp). |
+| `bigrag types` | Prints the API's types as TypeScript, for the admin UI. |
+| `bigrag -version` | Prints the version. |
+
+A bad configuration value stops `bigrag` with exit status 78 and a message naming the variable.
