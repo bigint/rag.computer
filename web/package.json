@@ -1,0 +1,44 @@
+{
+  "name": "@bigrag/web",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 3000 --strictPort",
+    "build": "vite build",
+    "lint": "biome check --error-on-warnings .",
+    "lint:fix": "biome check --write .",
+    "typecheck": "tsc --noEmit",
+    "knip": "knip",
+    "generate": "cd .. && go run ./server types > web/lib/api/types.ts"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-router": "^1.171.0",
+    "@tanstack/react-virtual": "^3.14.34",
+    "lucide-react": "^1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "sonner": "2.0.8",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tanstack/router-plugin": "^1.170.1",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "knip": "^6.55.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  },
+  "packageManager": "pnpm@10.34.5"
+}

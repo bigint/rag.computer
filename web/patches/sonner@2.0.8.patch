@@ -1,0 +1,24 @@
+diff --git a/dist/index.js b/dist/index.js
+index 394dbc2272f43b84642b0f9d5cc7eb1eacb0ffb3..0756120157e2a870f466b5399dafadaf300ffaf0 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,5 +1,7 @@
+ 'use client';
+ function __insertCSS(code) {
++  // The app serves dist/styles.css itself: its policy allows no inline style.
++  return
+   if (!code || typeof document == 'undefined') return
+   let head = document.head || document.getElementsByTagName('head')[0]
+   let style = document.createElement('style')
+diff --git a/dist/index.mjs b/dist/index.mjs
+index c124f821a68f7070647a5a04441d0caa53689662..349a492412abf8f0d784569eddf1321ec20e53fb 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1,5 +1,7 @@
+ 'use client';
+ function __insertCSS(code) {
++  // The app serves dist/styles.css itself: its policy allows no inline style.
++  return
+   if (!code || typeof document == 'undefined') return
+   let head = document.head || document.getElementsByTagName('head')[0]
+   let style = document.createElement('style')
