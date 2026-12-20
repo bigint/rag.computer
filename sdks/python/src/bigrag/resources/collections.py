@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from bigrag._params import page_params, paginate
 from bigrag.types.analytics import AnalyticsResponse
 from bigrag.types.collections import (
     Collection,
@@ -28,17 +29,12 @@ class CollectionsResource:
         name: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        cursor: str | None = None,
         include_total: bool | None = None,
     ) -> CollectionListResponse:
-        params: dict[str, str] = {}
+        params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
         if name is not None:
             params["name"] = name
-        if limit is not None:
-            params["limit"] = str(limit)
-        if offset is not None:
-            params["offset"] = str(offset)
-        if include_total is not None:
-            params["include_total"] = "true" if include_total else "false"
         return await self._client._request("GET", "/v1/collections", params=params)
 
     async def list_all(
@@ -48,17 +44,12 @@ class CollectionsResource:
         limit: int | None = None,
     ) -> AsyncGenerator[Collection, None]:
         page_size = limit if limit is not None else 100
-        offset = 0
-        while True:
-            page = await self.list(name=name, limit=page_size, offset=offset)
-            for collection in page["collections"]:
-                yield collection
-            if len(page["collections"]) < page_size:
-                return
-            offset += len(page["collections"])
-            total = page["total"]
-            if total is not None and offset >= total:
-                return
+
+        async def fetch(**position: Any) -> CollectionListResponse:
+            return await self.list(name=name, limit=page_size, **position)
+
+        async for collection in paginate(page_size, fetch, "collections"):
+            yield collection
 
     async def get(self, name: str) -> Collection:
         return await self._client._request("GET", f"/v1/collections/{quote(name, safe='')}")

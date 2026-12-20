@@ -29,7 +29,8 @@ class AccessLogEntry(TypedDict):
 
 class AccessLogListResponse(TypedDict):
     entries: list[AccessLogEntry]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class AccessLogBucket(TypedDict):

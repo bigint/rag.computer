@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Literal, TypedDict
+
+EmbeddingProvider = Literal["openai", "openai_compatible", "cohere", "voyage"]
 
 
 class EmbeddingModelInfo(TypedDict):
-    provider: str
+    provider: EmbeddingProvider
     model: str
     dimension: int
     description: str

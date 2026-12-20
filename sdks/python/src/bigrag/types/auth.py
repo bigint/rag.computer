@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, TypedDict
+
+Role = Literal["admin", "member"]
+AuthMethod = Literal["session", "api_key"]
 
 
 class SetupStatusResponse(TypedDict):
     needs_setup: bool
+    version: str
 
 
 class LoginBody(TypedDict):
@@ -13,9 +17,10 @@ class LoginBody(TypedDict):
 
 
 class SetupBody(TypedDict):
+    setup_code: str
     email: str
     password: str
-    display_name: NotRequired[str]
+    display_name: str
 
 
 class ChangePasswordBody(TypedDict):
@@ -27,7 +32,7 @@ class User(TypedDict):
     id: str
     email: str
     display_name: str
-    role: str
+    role: Role
     last_login_at: str | None
     created_at: str
     updated_at: str
@@ -39,13 +44,17 @@ class SessionResponse(TypedDict):
 
 class WhoamiResponse(TypedDict):
     authenticated: bool
-    auth_method: str
-    user_id: str
+    auth_method: AuthMethod
+    user_id: str | None
     user_email: str
+    display_name: str
+    role: Role
     api_key_id: str | None
     api_key_name: str | None
     scopes: list[str] | None
     collection: str | None
+    tenant: str | None
+    mcp: bool
 
 
 class PreferencesResponse(TypedDict):

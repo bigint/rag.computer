@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bigrag.resources.admin._shared import _pagination
+from bigrag._params import page_params, window_params
 from bigrag.types.access import AccessLogListResponse, AccessLogOverviewResponse
 
 if TYPE_CHECKING:
@@ -25,8 +25,10 @@ class AdminAccessResource:
         success: bool | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        cursor: str | None = None,
+        include_total: bool | None = None,
     ) -> AccessLogListResponse:
-        params = _pagination(limit=limit, offset=offset)
+        params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
         if action is not None:
             params["action"] = action
         if actor_id is not None:
@@ -44,7 +46,6 @@ class AdminAccessResource:
         return await self._client._request("GET", "/v1/admin/access/logs", params=params)
 
     async def overview(self, *, window_days: int | None = None) -> AccessLogOverviewResponse:
-        params: dict[str, str] = {}
-        if window_days is not None:
-            params["window_days"] = str(window_days)
-        return await self._client._request("GET", "/v1/admin/access/overview", params=params)
+        return await self._client._request(
+            "GET", "/v1/admin/access/overview", params=window_params(window_days)
+        )

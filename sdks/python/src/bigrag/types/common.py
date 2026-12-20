@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
+
+HealthLevel = Literal["ok", "degraded", "down"]
 
 
 class StatusResponse(TypedDict):
     status: str
-    message: NotRequired[str]
+    message: str
 
 
 class HealthResponse(TypedDict):
@@ -14,12 +16,16 @@ class HealthResponse(TypedDict):
 
 
 class ReadinessResponse(TypedDict):
-    status: str
+    status: Literal["ok", "degraded"]
     version: str
     postgres: bool
+    postgres_error: NotRequired[str]
     vector_store: bool
-    redis: bool
-    embedding: NotRequired[bool]
+    vector_store_version: NotRequired[str]
+    vector_store_error: NotRequired[str]
+    docling: bool
+    docling_error: NotRequired[str]
+    embedding: bool | None
     embedding_source: NotRequired[str]
     embedding_error: NotRequired[str]
 
@@ -30,16 +36,33 @@ class QueueStatsResponse(TypedDict):
     failed: int
     pending: int
     processing: int
-    retrying: NotRequired[int]
-    dead_lettered: NotRequired[int]
-    leased_processing: NotRequired[int]
-    stale_processing: NotRequired[int]
+    retrying: int
+    leased_processing: int
+    stale_processing: int
+
+
+class QueueHealth(TypedDict):
+    status: HealthLevel
+    reasons: list[str]
 
 
 class WorkerStatsResponse(TypedDict):
     online: bool
+    status: str
+    workers: int
     heartbeat_at: str | None
-    heartbeat_age_seconds: int | None
+    heartbeat_age_seconds: float | None
+
+
+class OutboxStats(TypedDict):
+    pending: int
+    failed: int
+
+
+class ConnectorJobStats(TypedDict):
+    pending: int
+    running: int
+    failed: int
 
 
 class DocumentStats(TypedDict):
@@ -54,11 +77,15 @@ class DocumentStats(TypedDict):
 
 
 class PlatformStatsResponse(TypedDict):
+    status: HealthLevel
     collections: int
     documents: DocumentStats
     webhooks: int
     queue: QueueStatsResponse
-    workers: NotRequired[WorkerStatsResponse]
+    queue_health: QueueHealth
+    workers: WorkerStatsResponse
+    webhook_outbox: OutboxStats
+    connector_jobs: ConnectorJobStats
 
 
 class OverviewStatusResponse(TypedDict):

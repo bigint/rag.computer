@@ -4,6 +4,7 @@ from typing import Any
 
 from bigrag._core import BigRAGCore
 from bigrag._files import FileInput
+from bigrag._params import window_params
 from bigrag.resources import (
     AdminResource,
     AuthResource,
@@ -84,10 +85,7 @@ class BigRAG(BigRAGCore):
         return await self._request("GET", "/v1/embeddings/models")
 
     async def get_usage(self, *, window_days: int | None = None) -> UsageResponse:
-        params: dict[str, str] = {}
-        if window_days is not None:
-            params["window_days"] = str(window_days)
-        return await self._request("GET", "/v1/usage", params=params)
+        return await self._request("GET", "/v1/usage", params=window_params(window_days))
 
     async def get_overview_status(self) -> OverviewStatusResponse:
         return await self._request("GET", "/v1/status/overview")
@@ -96,18 +94,14 @@ class BigRAG(BigRAGCore):
         return await self._request("GET", "/v1/status/collections")
 
     async def get_usage_status(self, *, window_days: int | None = None) -> UsageResponse:
-        params: dict[str, str] = {}
-        if window_days is not None:
-            params["window_days"] = str(window_days)
-        return await self._request("GET", "/v1/status/usage", params=params)
+        return await self._request("GET", "/v1/status/usage", params=window_params(window_days))
 
     async def get_access_status(
         self, *, window_days: int | None = None
     ) -> AccessLogOverviewResponse:
-        params: dict[str, str] = {}
-        if window_days is not None:
-            params["window_days"] = str(window_days)
-        return await self._request("GET", "/v1/admin/status/access", params=params)
+        return await self._request(
+            "GET", "/v1/admin/status/access", params=window_params(window_days)
+        )
 
     def collection(self, name: str) -> CollectionClient:
         return CollectionClient(self, name)
@@ -134,6 +128,12 @@ class CollectionClient:
 
     async def get_document(self, document_id: str) -> Document:
         return await self._client.documents.get(self._name, document_id)
+
+    async def reprocess_document(self, document_id: str) -> Document:
+        return await self._client.documents.reprocess(self._name, document_id)
+
+    async def cancel_document(self, document_id: str) -> Document:
+        return await self._client.documents.cancel(self._name, document_id)
 
     async def delete_document(self, document_id: str) -> StatusResponse:
         return await self._client.documents.delete(self._name, document_id)

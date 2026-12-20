@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bigrag.resources.admin._shared import _pagination
+from bigrag._params import page_params
 from bigrag.types.admin import AuditLogListResponse
 
 if TYPE_CHECKING:
@@ -21,8 +21,10 @@ class AdminAuditResource:
         resource_type: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        cursor: str | None = None,
+        include_total: bool | None = None,
     ) -> AuditLogListResponse:
-        params = _pagination(limit=limit, offset=offset)
+        params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
         if action is not None:
             params["action"] = action
         if actor_id is not None:

@@ -10,7 +10,10 @@ WebhookEvent = Literal[
     "connector.sync.started",
     "connector.sync.completed",
     "connector.sync.failed",
+    "webhook.test",
 ]
+
+WebhookDeliveryStatus = Literal["pending", "delivered", "failed"]
 
 
 class Webhook(TypedDict):
@@ -51,7 +54,8 @@ class UpdateWebhookBody(TypedDict, total=False):
 
 class WebhookListResponse(TypedDict):
     webhooks: list[Webhook]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class WebhookDelivery(TypedDict):
@@ -59,7 +63,7 @@ class WebhookDelivery(TypedDict):
     webhook_id: str
     event: str
     payload: dict[str, Any]
-    status: str
+    status: WebhookDeliveryStatus
     attempts: int
     last_status_code: int | None
     last_error: str | None
@@ -69,10 +73,11 @@ class WebhookDelivery(TypedDict):
 
 class WebhookDeliveryListResponse(TypedDict):
     deliveries: list[WebhookDelivery]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class WebhookTestResponse(TypedDict):
-    status: str
+    status: WebhookDeliveryStatus
     status_code: int | None
     error: str | None

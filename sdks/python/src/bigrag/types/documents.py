@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
+
+DocumentStatusValue = Literal["pending", "processing", "ready", "failed"]
 
 
 class DocumentProgress(TypedDict):
@@ -21,24 +23,35 @@ class Document(TypedDict):
     file_size: int
     chunk_count: int
     multimodal_element_count: int
-    status: str
+    status: DocumentStatusValue
     error_message: str | None
     metadata: dict[str, Any]
     content_hash: str | None
     deduped: bool
-    progress: DocumentProgress | None
+    progress: DocumentProgress
     created_at: str
     updated_at: str
+
+
+class GlobalDocument(Document):
+    collection_name: str
 
 
 class DocumentListResponse(TypedDict):
     documents: list[Document]
     total: int | None
+    next_cursor: str | None
+
+
+class GlobalDocumentListResponse(TypedDict):
+    documents: list[GlobalDocument]
+    total: int | None
+    next_cursor: str | None
 
 
 class DocumentChunk(TypedDict):
     id: str
-    document_id: str
+    document_id: str | None
     chunk_index: int
     text: str
     metadata: dict[str, Any]
@@ -50,16 +63,12 @@ class DocumentChunkListResponse(TypedDict):
 
 
 class MultimodalElementRef(TypedDict):
-    document_id: str | None
-    element_index: int
+    id: str
     kind: str
+    page_no: int | None
     text: str
     summary: str | None
-    caption: str | None
-    asset_path: str | None
-    page_no: int | None
-    bbox: dict[str, Any] | list[Any] | None
-    metadata: dict[str, Any]
+    asset_url: str | None
 
 
 class DocumentElement(TypedDict):
@@ -91,11 +100,11 @@ class DocumentElementListResponse(TypedDict):
 
 class DocumentStatus(TypedDict):
     id: str
-    status: str
+    status: DocumentStatusValue
     error_message: str | None
     chunk_count: int
     multimodal_element_count: int
-    progress: DocumentProgress | None
+    progress: DocumentProgress
 
 
 class BatchStatusResponse(TypedDict):
@@ -119,6 +128,12 @@ class BatchDeleteDocumentsResponse(TypedDict):
     errors: list[BatchDeleteError]
 
 
+class BatchReprocessDocumentsResponse(TypedDict):
+    status: str
+    queued: int
+    errors: list[BatchDeleteError]
+
+
 class UploadSessionCreateRequest(TypedDict, total=False):
     total_files: int
     total_bytes: int
@@ -134,7 +149,7 @@ class UploadSessionItem(TypedDict):
     file_size: int
     content_hash: str | None
     status: str
-    document_status: str | None
+    document_status: DocumentStatusValue | None
     error_message: str | None
     created_at: str
     updated_at: str

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from bigrag._params import page_params
 from bigrag.types.common import StatusResponse
 from bigrag.types.webhooks import (
     CreateWebhookBody,
@@ -26,13 +27,14 @@ class WebhooksResource:
         return await self._client._request("POST", "/v1/admin/webhooks", json=body)
 
     async def list(
-        self, *, limit: int | None = None, offset: int | None = None
+        self,
+        *,
+        limit: int | None = None,
+        offset: int | None = None,
+        cursor: str | None = None,
+        include_total: bool | None = None,
     ) -> WebhookListResponse:
-        params: dict[str, str] = {}
-        if limit is not None:
-            params["limit"] = str(limit)
-        if offset is not None:
-            params["offset"] = str(offset)
+        params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
         return await self._client._request("GET", "/v1/admin/webhooks", params=params)
 
     async def get(self, id: str) -> Webhook:
@@ -52,12 +54,10 @@ class WebhooksResource:
         *,
         limit: int | None = None,
         offset: int | None = None,
+        cursor: str | None = None,
+        include_total: bool | None = None,
     ) -> WebhookDeliveryListResponse:
-        params: dict[str, str] = {}
-        if limit is not None:
-            params["limit"] = str(limit)
-        if offset is not None:
-            params["offset"] = str(offset)
+        params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
         return await self._client._request(
             "GET",
             f"/v1/admin/webhooks/{quote(id, safe='')}/deliveries",

@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from .documents import MultimodalElementRef
 from .query import QueryTimings, SearchMode
+
+ChatProvider = Literal["openai", "openai_compatible"]
 
 
 class ChatQuestionSuggestionsBody(TypedDict):
     collection: str
-    model: NotRequired[str | None]
-    temperature: NotRequired[float | None]
+    model: NotRequired[str]
+    temperature: NotRequired[float]
 
 
 class ChatQuestionSuggestionsResponse(TypedDict):
@@ -23,18 +24,31 @@ class ChatBody(TypedDict):
     message: str
     collection: str
     stream: NotRequired[bool]
-    model_provider: NotRequired[str]
+    model_provider: NotRequired[ChatProvider]
     model: NotRequired[str]
     temperature: NotRequired[float]
     top_k: NotRequired[int]
     search_mode: NotRequired[SearchMode]
-    min_score: NotRequired[float | None]
-    rerank: NotRequired[bool | None]
-    filters: NotRequired[dict[str, Any] | None]
+    min_score: NotRequired[float]
+    rerank: NotRequired[bool]
+    filters: NotRequired[dict[str, Any]]
     multimodal: NotRequired[bool]
     system_prompt: NotRequired[str]
     provider_api_key: NotRequired[str]
-    provider_base_url: NotRequired[str | None]
+    provider_base_url: NotRequired[str]
+
+
+class ChatElementRef(TypedDict):
+    document_id: str | None
+    element_index: int
+    kind: str
+    text: str
+    summary: str | None
+    caption: str | None
+    asset_path: str | None
+    page_no: int | None
+    bbox: Any
+    metadata: dict[str, Any]
 
 
 class ChatSource(TypedDict):
@@ -47,7 +61,7 @@ class ChatSource(TypedDict):
     page_no: int | None
     char_start: int | None
     char_end: int | None
-    multimodal_elements: list[MultimodalElementRef]
+    multimodal_elements: list[ChatElementRef]
     metadata: dict[str, Any]
 
 
@@ -68,13 +82,13 @@ class ChatCreateResponse(TypedDict):
     message: ChatMessage
     assistant_message: ChatMessage
     sources: list[ChatSource]
-    timings: NotRequired[QueryTimings | None]
+    timings: QueryTimings | None
 
 
 class ChatStreamSourcesData(TypedDict):
-    collection: str | None
+    collection: str
     sources: list[ChatSource]
-    timings: NotRequired[QueryTimings]
+    timings: QueryTimings
 
 
 class ChatStreamDeltaData(TypedDict):

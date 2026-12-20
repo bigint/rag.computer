@@ -67,6 +67,32 @@ def _rewind_files(files: Any) -> None:
                 pass
 
 
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _field_errors(value: Any) -> dict[str, list[str]] | None:
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, list[str]] = {}
+    for field, messages in value.items():
+        if isinstance(messages, list):
+            out[str(field)] = [str(m) for m in messages]
+        elif isinstance(messages, str):
+            out[str(field)] = [messages]
+    return out
+
+
+def _retry_after(header: str | None) -> float | None:
+    if not header:
+        return None
+    try:
+        seconds = float(header)
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
+
+
 class BigRAGCore:
     api_key: str
     base_url: str
@@ -131,18 +157,10 @@ class BigRAGCore:
                     continue
                 raise APIConnectionError(str(exc)) from exc
 
-            if response.status_code >= 500 and attempt < self.max_retries and safe_to_retry:
-                last_error = Exception(response.text)
-                continue
-
-            if response.status_code == 429 and attempt < self.max_retries and safe_to_retry:
-                last_error = Exception("Rate limited")
-                retry_after_header = response.headers.get("Retry-After")
-                if retry_after_header:
-                    try:
-                        retry_after_override = float(retry_after_header)
-                    except (TypeError, ValueError):
-                        retry_after_override = None
+            retryable = response.status_code >= 500 or response.status_code == 429
+            if retryable and attempt < self.max_retries and safe_to_retry:
+                last_error = Exception(response.text or f"HTTP {response.status_code}")
+                retry_after_override = _retry_after(response.headers.get("Retry-After"))
                 continue
 
             return response
@@ -242,17 +260,26 @@ class BigRAGCore:
         try:
             body = response.json()
         except Exception:
+            body = None
+        if not isinstance(body, dict):
             body = {}
-
+        nested = body.get("error") if isinstance(body.get("error"), dict) else {}
         message = (
-            body.get("detail")
-            or (body.get("error", {}) or {}).get("message")
-            or body.get("message")
+            _text(body.get("error"))
+            or _text(nested.get("message"))
+            or _text(body.get("detail"))
+            or _text(body.get("message"))
             or response.reason_phrase
-            or "Unknown error"
+            or f"Request failed with status {response.status_code}"
         )
-        code = (body.get("error", {}) or {}).get("code")
-        raise error_for_status(response.status_code, message, code)
+        code = _text(body.get("code")) or _text(nested.get("code"))
+        raise error_for_status(
+            response.status_code,
+            message,
+            code,
+            errors=_field_errors(body.get("errors")),
+            retry_after=_retry_after(response.headers.get("Retry-After")),
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from bigrag.types.auth import User
+from bigrag.types.auth import Role, User
+from bigrag.types.collections import VectorIndex
+from bigrag.types.embeddings import EmbeddingProvider
 
 InstanceSettingKind = Literal[
     "bool",
@@ -18,7 +20,6 @@ InstanceSettingKind = Literal[
 InstanceSettingGroup = Literal[
     "security",
     "ingestion",
-    "vector_store",
     "queue",
     "search",
     "chat",
@@ -67,14 +68,15 @@ class TestInstanceSettingsBody(TypedDict, total=False):
 
 
 class InstanceSettingsTestResponse(TypedDict):
-    status: Literal["ok"]
+    status: str
     checked: list[str]
     message: str
 
 
 class VectorStorageHealth(TypedDict):
-    status: Literal["ok", "error"]
+    status: str
     error: str | None
+    version: str | None
 
 
 class VectorStorageCollection(TypedDict):
@@ -82,6 +84,9 @@ class VectorStorageCollection(TypedDict):
     documents: int
     chunks: int
     bytes: int
+    vector_rows: int
+    vector_bytes: int
+    vector_index: VectorIndex
 
 
 class VectorStorageTotals(TypedDict):
@@ -89,6 +94,8 @@ class VectorStorageTotals(TypedDict):
     documents: int
     chunks: int
     bytes: int
+    vector_rows: int
+    vector_bytes: int
 
 
 class VectorStorageOverviewResponse(TypedDict):
@@ -100,20 +107,21 @@ class VectorStorageOverviewResponse(TypedDict):
 
 class UserListResponse(TypedDict):
     users: list[User]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class CreateUserBody(TypedDict):
     email: str
     password: str
     display_name: NotRequired[str]
-    role: NotRequired[str]
+    role: NotRequired[Role]
 
 
 class UpdateUserBody(TypedDict, total=False):
     email: str
     display_name: str
-    role: str
+    role: Role
     password: str
 
 
@@ -124,6 +132,7 @@ class ApiKey(TypedDict):
     active: bool
     scopes: list[str]
     collection: str | None
+    tenant: str | None
     last_used_at: str | None
     expires_at: str | None
     created_at: str
@@ -132,9 +141,10 @@ class ApiKey(TypedDict):
 
 class CreateApiKeyBody(TypedDict):
     name: str
-    expires_at: NotRequired[str | None]
-    scopes: NotRequired[list[str] | None]
-    collection: NotRequired[str | None]
+    expires_at: NotRequired[str]
+    scopes: NotRequired[list[str]]
+    collection: NotRequired[str]
+    tenant: NotRequired[str]
 
 
 class CreateApiKeyResponse(ApiKey):
@@ -144,14 +154,16 @@ class CreateApiKeyResponse(ApiKey):
 class UpdateApiKeyBody(TypedDict, total=False):
     name: str
     active: bool
-    expires_at: str | None
-    scopes: list[str] | None
-    collection: str | None
+    expires_at: str
+    scopes: list[str]
+    collection: str
+    tenant: str
 
 
 class ApiKeyListResponse(TypedDict):
     keys: list[ApiKey]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class AuditLogEntry(TypedDict):
@@ -170,13 +182,14 @@ class AuditLogEntry(TypedDict):
 
 class AuditLogListResponse(TypedDict):
     entries: list[AuditLogEntry]
-    total: int
+    total: int | None
+    next_cursor: str | None
 
 
 class EmbeddingPreset(TypedDict):
     id: str
     name: str
-    provider: str
+    provider: EmbeddingProvider
     model: str
     base_url: str | None
     dimension: int
@@ -187,7 +200,7 @@ class EmbeddingPreset(TypedDict):
 
 class CreateEmbeddingPresetBody(TypedDict):
     name: str
-    provider: str
+    provider: EmbeddingProvider
     model: str
     api_key: str
     dimension: int
@@ -196,7 +209,7 @@ class CreateEmbeddingPresetBody(TypedDict):
 
 class UpdateEmbeddingPresetBody(TypedDict, total=False):
     name: str
-    provider: str
+    provider: EmbeddingProvider
     model: str
     api_key: str
     base_url: str | None
@@ -222,13 +235,20 @@ class McpServer(TypedDict):
 class CreateMcpServerBody(TypedDict):
     title: str
     server_name: str
-    collection: NotRequired[str | None]
+    collection: NotRequired[str]
 
 
 class UpdateMcpServerBody(TypedDict, total=False):
     title: str
     server_name: str
-    collection: str | None
+    collection: str
+
+
+class TestEmbeddingCredentialsBody(TypedDict):
+    provider: EmbeddingProvider
+    model: str
+    api_key: str
+    base_url: NotRequired[str | None]
 
 
 class CreateMcpServerResponse(McpServer):

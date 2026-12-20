@@ -6,15 +6,19 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from bigrag._files import FileInput, normalize_file_input
+from bigrag._params import page_params, paginate
 from bigrag.types.common import StatusResponse
 from bigrag.types.documents import (
     BatchDeleteDocumentsResponse,
     BatchGetDocumentsResponse,
+    BatchReprocessDocumentsResponse,
     BatchStatusResponse,
     Document,
     DocumentChunkListResponse,
     DocumentElementListResponse,
     DocumentListResponse,
+    GlobalDocument,
+    GlobalDocumentListResponse,
     UploadSession,
     UploadSessionFileResponse,
 )
@@ -34,6 +38,24 @@ def _doc_path(collection: str, document_id: str) -> str:
 def _upload_session_path(collection: str, session_id: str | None = None) -> str:
     base = f"{_col_path(collection)}/upload-sessions"
     return base if session_id is None else f"{base}/{quote(session_id, safe='')}"
+
+
+def _list_params(
+    *,
+    q: str | None,
+    status: str | None,
+    sort: str | None,
+    order: str | None,
+    limit: int | None,
+    offset: int | None,
+    cursor: str | None,
+    include_total: bool | None,
+) -> dict[str, str]:
+    params = page_params(limit=limit, offset=offset, cursor=cursor, include_total=include_total)
+    for key, value in (("q", q), ("status", status), ("sort", sort), ("order", order)):
+        if value is not None:
+            params[key] = value
+    return params
 
 
 class DocumentsResource:
@@ -141,23 +163,19 @@ class DocumentsResource:
         order: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        cursor: str | None = None,
         include_total: bool | None = None,
     ) -> DocumentListResponse:
-        params: dict[str, str] = {}
-        if q is not None:
-            params["q"] = q
-        if status is not None:
-            params["status"] = status
-        if sort is not None:
-            params["sort"] = sort
-        if order is not None:
-            params["order"] = order
-        if limit is not None:
-            params["limit"] = str(limit)
-        if offset is not None:
-            params["offset"] = str(offset)
-        if include_total is not None:
-            params["include_total"] = "true" if include_total else "false"
+        params = _list_params(
+            q=q,
+            status=status,
+            sort=sort,
+            order=order,
+            limit=limit,
+            offset=offset,
+            cursor=cursor,
+            include_total=include_total,
+        )
         return await self._client._request(
             "GET",
             f"{_col_path(collection)}/documents",
@@ -175,25 +193,73 @@ class DocumentsResource:
         limit: int | None = None,
     ) -> AsyncGenerator[Document, None]:
         page_size = limit if limit is not None else 100
-        offset = 0
-        while True:
-            page = await self.list(
+
+        async def fetch(**position: Any) -> DocumentListResponse:
+            return await self.list(
                 collection,
                 q=q,
                 status=status,
                 sort=sort,
                 order=order,
                 limit=page_size,
-                offset=offset,
+                **position,
             )
-            for doc in page["documents"]:
-                yield doc
-            if len(page["documents"]) < page_size:
-                return
-            offset += len(page["documents"])
-            total = page["total"]
-            if total is not None and offset >= total:
-                return
+
+        async for doc in paginate(page_size, fetch, "documents"):
+            yield doc
+
+    async def list_global(
+        self,
+        *,
+        collection: str | None = None,
+        q: str | None = None,
+        status: str | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        cursor: str | None = None,
+        include_total: bool | None = None,
+    ) -> GlobalDocumentListResponse:
+        params = _list_params(
+            q=q,
+            status=status,
+            sort=sort,
+            order=order,
+            limit=limit,
+            offset=offset,
+            cursor=cursor,
+            include_total=include_total,
+        )
+        if collection is not None:
+            params["collection"] = collection
+        return await self._client._request("GET", "/v1/documents", params=params)
+
+    async def list_global_all(
+        self,
+        *,
+        collection: str | None = None,
+        q: str | None = None,
+        status: str | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+    ) -> AsyncGenerator[GlobalDocument, None]:
+        page_size = limit if limit is not None else 100
+
+        async def fetch(**position: Any) -> GlobalDocumentListResponse:
+            return await self.list_global(
+                collection=collection,
+                q=q,
+                status=status,
+                sort=sort,
+                order=order,
+                limit=page_size,
+                **position,
+            )
+
+        async for doc in paginate(page_size, fetch, "documents"):
+            yield doc
 
     async def get(self, collection: str, document_id: str) -> Document:
         return await self._client._request("GET", _doc_path(collection, document_id))
@@ -206,6 +272,14 @@ class DocumentsResource:
 
     async def delete(self, collection: str, document_id: str) -> StatusResponse:
         return await self._client._request("DELETE", _doc_path(collection, document_id))
+
+    async def reprocess(self, collection: str, document_id: str) -> Document:
+        return await self._client._request(
+            "POST", f"{_doc_path(collection, document_id)}/reprocess"
+        )
+
+    async def cancel(self, collection: str, document_id: str) -> Document:
+        return await self._client._request("POST", f"{_doc_path(collection, document_id)}/cancel")
 
     async def get_chunks(
         self,
@@ -293,5 +367,16 @@ class DocumentsResource:
         return await self._client._request(
             "POST",
             f"{_col_path(collection)}/documents/batch/delete",
+            json={"document_ids": document_ids},
+        )
+
+    async def batch_reprocess(
+        self,
+        collection: str,
+        document_ids: list[str],
+    ) -> BatchReprocessDocumentsResponse:
+        return await self._client._request(
+            "POST",
+            f"{_col_path(collection)}/documents/batch/reprocess",
             json={"document_ids": document_ids},
         )

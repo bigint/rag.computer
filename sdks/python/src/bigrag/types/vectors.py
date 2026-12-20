@@ -18,3 +18,16 @@ class UpsertResponse(TypedDict):
 class DeleteResponse(TypedDict):
     status: str
     deleted: int
+
+
+class VectorRecord(TypedDict):
+    id: str
+    document_id: str | None
+    chunk_index: int
+    text: str
+    metadata: dict[str, Any]
+    embedding: list[float]
+
+
+class VectorFetchResponse(TypedDict):
+    vectors: list[VectorRecord]

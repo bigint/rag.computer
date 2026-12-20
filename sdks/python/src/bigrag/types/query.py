@@ -24,12 +24,13 @@ class QueryResult(TypedDict):
     score: float
     document_id: str | None
     document_filename: str | None
-    chunk_index: int | None
+    chunk_index: int
     page_no: int | None
     char_start: int | None
     char_end: int | None
     multimodal_elements: list[MultimodalElementRef]
     metadata: dict[str, Any]
+    collection: NotRequired[str]
 
 
 class QueryTimings(TypedDict):
@@ -46,7 +47,7 @@ class QueryResponse(TypedDict):
     query: str
     collection: str
     total: int
-    timings: NotRequired[QueryTimings | None]
+    timings: NotRequired[QueryTimings]
 
 
 class MultiQueryBody(TypedDict):
@@ -67,7 +68,10 @@ class MultiQueryResult(TypedDict):
     score: float
     document_id: str | None
     document_filename: str | None
-    chunk_index: int | None
+    chunk_index: int
+    page_no: int | None
+    char_start: int | None
+    char_end: int | None
     collection: str
     multimodal_elements: list[MultimodalElementRef]
     metadata: dict[str, Any]
@@ -96,11 +100,7 @@ class BatchQueryBody(TypedDict):
     queries: list[BatchQueryItem]
 
 
-class BatchQueryResultItem(TypedDict):
-    results: list[QueryResult]
-    query: str
-    collection: str
-    total: int
+BatchQueryResultItem = QueryResponse
 
 
 class BatchQueryResponse(TypedDict):

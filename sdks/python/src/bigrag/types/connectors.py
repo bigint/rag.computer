@@ -35,17 +35,17 @@ class CreateS3SourceBody(TypedDict):
 
 
 class UpdateS3SourceBody(TypedDict, total=False):
-    bucket: str | None
-    prefix: str | None
+    bucket: str
+    prefix: str
     region: str | None
     endpoint_url: str | None
-    force_path_style: bool | None
-    access_key_id: str | None
-    secret_access_key: str | None
+    force_path_style: bool
+    access_key_id: str
+    secret_access_key: str
     session_token: str | None
-    schedule_enabled: bool | None
-    sync_interval_hours: int | None
-    metadata: dict[str, Any] | None
+    schedule_enabled: bool
+    sync_interval_hours: int
+    metadata: dict[str, Any]
 
 
 class S3Source(TypedDict):

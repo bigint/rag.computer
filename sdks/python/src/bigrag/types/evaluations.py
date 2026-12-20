@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .query import SearchMode
 
@@ -8,14 +8,16 @@ from .query import SearchMode
 class EvalCase(TypedDict):
     query: str
     relevant_ids: list[str]
-    top_k: NotRequired[int | None]
+    top_k: NotRequired[int]
+    filters: NotRequired[dict[str, Any]]
 
 
 class EvalBody(TypedDict):
     collection: str
     cases: list[EvalCase]
-    top_k: NotRequired[int]
+    top_k: int
     search_mode: NotRequired[SearchMode]
+    filters: NotRequired[dict[str, Any]]
 
 
 class EvalPerCase(TypedDict):
