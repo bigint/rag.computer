@@ -1,100 +1,72 @@
 ---
 title: Introduction
-description: bigRAG is an open-source, self-hostable RAG platform for document ingestion and Turbopuffer-backed retrieval-augmented generation.
+description: bigRAG is an open-source, self-hosted RAG platform. One Go binary ingests documents and serves semantic, keyword and hybrid search from Postgres and pgvector.
 full: true
 ---
 
-import { Cards, Card } from "fumadocs-ui/components/card";
-import { Mermaid } from "@/components/mermaid";
+bigRAG turns your documents into something you can search and chat with. Upload files, and it converts them, splits them into chunks, embeds them with your provider and indexes them in Postgres. Then search them by meaning, by keyword or both, through a REST API, the TypeScript and Python SDKs, MCP or the admin UI.
 
-bigRAG is an open-source RAG platform with Turbopuffer at the retrieval layer. It provides a complete pipeline for document ingestion, chunking, embedding, and search behind a REST API, TypeScript/Python SDKs, an admin UI, and an MCP server.
+It is one Go binary beside Postgres with pgvector and docling-serve. There is no separate vector database, queue or cache to run.
 
-## Key Features
+## What it does
 
-- **End-to-end RAG pipeline** — upload documents, auto-chunk, embed, search, and rerank in one platform
-- **Any document format** — PDF, DOCX, PPTX, XLSX, HTML, Markdown, CSV/TSV/XML/JSON, and scanned images (OCR) via [Docling](https://github.com/DS4SD/docling)
-- **Any embedding model** — OpenAI, Cohere, Voyage, or `openai_compatible` gateways (Ollama, vLLM, TEI, LiteLLM, Azure, Bedrock) configured per collection
-- **Turbopuffer search backend** — vectors, chunk text, payload metadata, BM25 keyword search, and hybrid retrieval in one managed backend
-- **Namespace isolation** — every collection maps to a Turbopuffer namespace for scoped writes, exports, deletion, and retrieval
-- **Three search modes** — semantic, keyword, and hybrid search with optional Cohere reranking
-- **First-class auth** — admin accounts, session cookies, scoped `bigrag_sk_…` API keys, and full audit/access logs
-- **Operational features** — batch ingestion, S3/R2 prefix sync, webhooks with HMAC signatures, metadata-schema validation, an evaluation runner, and per-collection query analytics
-- **Admin UI** — first-run setup, collection browser, stateless chat, connector management, access logs, MCP credentials, and API-key minting
-- **Self-hostable control plane** — Docker Compose for the API, admin UI, Postgres, and Redis
-- **MIT licensed** — run it anywhere, forever free
+- **Any document**: PDF, DOCX, PPTX, XLSX, HTML and images with OCR, converted by [docling-serve](https://github.com/docling-project/docling-serve); text, Markdown, CSV, TSV, JSON and XML read directly.
+- **Any embedding model**: OpenAI, Cohere, Voyage, or any OpenAI-compatible endpoint such as Ollama, vLLM or Text Embeddings Inference, chosen per collection.
+- **Search in Postgres**: vectors in pgvector with HNSW indexes, keyword search with Postgres full-text search, hybrid with reciprocal rank fusion, metadata filters and Cohere reranking.
+- **One table per collection**: writes, deletes and searches never touch another collection's chunks.
+- **Ingestion at scale**: batch uploads, resumable upload sessions, S3 and R2 connectors, retries, and workers you can add.
+- **Chat**: streamed answers with citations from OpenAI or OpenAI-compatible models.
+- **Access control**: admin accounts, scoped `bigrag_sk_…` keys pinned to a collection or a tenant, audit and access logs.
+- **Operations**: signed webhooks, an evaluation runner, usage and query analytics, live updates in the admin UI.
+- **MIT licensed**.
 
-## Architecture
+## How it fits together
 
-<Mermaid title="bigRAG platform architecture" chart='flowchart LR
-    Clients["Client surfaces<br/>Admin UI / SDKs / MCP"] -->|"session cookies or API keys"| API["bigRAG API<br/>FastAPI"]
+```mermaid
+flowchart LR
+    Clients["Admin UI / SDKs / MCP"] -->|"session cookie or API key"| Server["bigrag<br/>API, admin UI, MCP, workers"]
+    Server --> Postgres[("Postgres 18 + pgvector<br/>records, chunks, queues")]
+    Server -->|convert| Docling["docling-serve"]
+    Server -->|"embed, rerank, chat"| Providers["Model providers"]
+    Server --> Staging[("Disk or S3<br/>staged uploads")]
+```
 
-    API --> Control["Control plane<br/>auth / collections / webhooks / audit"]
-    API --> Ingestion["Ingestion plane<br/>documents / connectors / jobs"]
-    API --> Retrieval["Retrieval plane<br/>query / search / chat"]
+| Part | What it does | Default address |
+| --- | --- | --- |
+| `bigrag` | The API, the admin UI, MCP, ingestion workers and periodic jobs | `http://localhost:4000` |
+| Postgres 18 + pgvector | Accounts, collections, documents, chunks and embeddings, full-text indexes and the work queues | `localhost:5432` |
+| docling-serve | Converts PDF, Office files, HTML and images | `localhost:5001` |
 
-    Control --> Postgres[("Postgres<br/>users, metadata, audit")]
-    Ingestion --> Files[("Source files<br/>local disk / S3")]
-    Ingestion --> Redis[("Redis queue")]
-    Redis --> Worker["Ingestion worker"]
-    Worker --> Docling["Docling conversion"]
-    Docling --> Embeddings["Embedding providers"]
-    Embeddings --> Turbopuffer[("Turbopuffer search")]
+See [Architecture](/docs/concepts/architecture) for how a document is ingested and a query answered.
 
-    Retrieval --> Embeddings
-    Retrieval --> Turbopuffer
-    Retrieval --> LLM["Chat provider"]
-    LLM --> Answer["Retrieved answer"]
-
-    classDef surface fill:#fff,stroke:#d4d4d4,color:#111
-    classDef api fill:#111,stroke:#111,color:#fff
-    classDef plane fill:#f8f8f8,stroke:#b8b8b8,color:#111
-    classDef pipeline fill:#fffdf5,stroke:#d6c98a,color:#111
-    classDef store fill:#f5f9ff,stroke:#9fb7d9,color:#111
-    classDef output fill:#f7fff8,stroke:#9cc9a4,color:#111
-
-    class Clients surface
-    class API api
-    class Control,Ingestion,Retrieval plane
-    class Redis,Worker,Docling pipeline
-    class Postgres,Files,Embeddings,Turbopuffer,LLM store
-    class Answer output' />
-
-| Component | Purpose | Default Address |
-|-----------|---------|-----------------|
-| **bigRAG API** | REST API server (FastAPI) | `http://localhost:4000` |
-| **Admin UI** | Admin web app | `http://localhost:3000` |
-| **PostgreSQL** | Users, sessions, API keys, metadata, audit | `localhost:5432` |
-| **Turbopuffer** | Vector storage, chunk text, metadata filters, BM25 keyword search, and hybrid retrieval | Managed service |
-| **Redis** | Ingestion + event bus | `localhost:6379` |
-
-## Explore
+## Start here
 
 <Cards>
   <Card title="Installation" href="/docs/getting-started/installation">
-    Set up bigRAG on your machine
+    Run bigRAG with Docker Compose, or from a checkout.
   </Card>
   <Card title="Quickstart" href="/docs/getting-started/quickstart">
-    Configure Turbopuffer, then upload and search your first document
+    Upload a document and search it in a few minutes.
   </Card>
-  <Card title="Turbopuffer Search" href="/docs/concepts/search">
-    Semantic, keyword, and hybrid retrieval on Turbopuffer
+  <Card title="Search" href="/docs/concepts/search">
+    Semantic, keyword and hybrid search, and filters.
   </Card>
   <Card title="Admin UI" href="/docs/admin-ui">
-    The admin UI tour — setup, chat, keys, webhooks
+    First run, collections, chat, keys and settings.
   </Card>
-  <Card title="Security & Auth" href="/docs/concepts/security">
-    Admin accounts, sessions, API keys, audit
-  </Card>
-  <Card title="API Reference" href="/docs/api-reference/collections">
-    Complete REST API documentation
+  <Card title="API reference" href="/docs/api-reference/authentication">
+    Every endpoint, with request and response fields.
   </Card>
   <Card title="TypeScript SDK" href="/docs/sdks/typescript">
-    Zero-dependency client with full type safety
+    A typed client with no dependencies.
   </Card>
-  <Card title="MCP Server" href="/docs/sdks/mcp">
-    Plug bigRAG into Claude Desktop, Cursor, or any MCP runtime
+  <Card title="MCP" href="/docs/sdks/mcp">
+    Search from Claude, Cursor and other MCP clients.
   </Card>
-  <Card title="Deployment" href="/docs/deployment/docker">
-    Deploy with Docker Compose
+  <Card title="Production" href="/docs/deployment/production">
+    What to set before real traffic.
+  </Card>
+  <Card title="Migrating from the Python version" href="/docs/migration/from-python">
+    Moving from the earlier Python release.
   </Card>
 </Cards>

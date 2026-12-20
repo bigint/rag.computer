@@ -1,120 +1,76 @@
 ---
 title: Admin UI
-description: Setup, collections, chat, connectors, API keys, usage, audit, webhooks, and settings.
+description: A tour of bigRAG's admin UI, from first-run setup to collections, chat, keys, logs and settings.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+The admin UI ships inside the bigRAG binary and is served at `BIGRAG_URL`. Everything it does goes through the same `/v1` API, so you can run bigRAG without it, but it is the quickest way to set up an instance and watch it work. Pages update live over a WebSocket as documents move through ingestion and settings change.
 
-The admin UI is the Vite + TanStack Router single-page app packaged with bigRAG. Every control is also a REST API, so the admin UI is optional — you can run bigRAG headless — but it's the fastest way to bootstrap, prototype, and operate the platform.
+## First run
 
-Key UI behaviors:
-- Supports light, dark, and system themes; selection is stored in the browser and applies before the React app loads.
-- Operator forms use TanStack Form for client-side draft state, validation, resets, and submit handling with existing Base UI controls. This covers setup, login, collection creation and search, eval runs, API keys, MCP servers, account password changes, runtime settings, embedding presets, webhook creation, and connector credential forms.
-- Runtime settings save failures surface the backend validation detail returned by the settings API, including provider probe failures.
-- Collection creation keeps customer/tenant filter enforcement and JSON metadata-schema validation inside Advanced safeguards. Most collections can leave these disabled; enable customer separation only when one collection holds data for multiple customers, and enable metadata validation only when uploads need a fixed metadata shape.
+Open bigRAG's address. A new instance shows **Welcome**, in three steps:
 
-## Running the Admin UI
+1. **Account.** Enter the setup code, then your email, name and a password of 8 to 256 characters. The code is printed in the server log at startup; print it again with:
 
-```bash
-pnpm dev:app        # admin UI on http://localhost:3000
-```
+   ```bash
+   docker compose exec bigrag bigrag setup-code
+   ```
 
-The admin UI calls the FastAPI backend directly. The default API URL is `http://localhost:4000`; override it with `VITE_BIGRAG_URL` at build/dev time or `BIGRAG_URL` in the app container. Configure browser origins through deployment config or the [instance settings API](/docs/api-reference/instance-settings) when running a split admin UI.
+   This first account is an admin.
+2. **Embedding.** Pick a provider and model and give its key. It is saved as the default embedding preset, so new collections can use it. You can skip this and add one later under **Models**.
+3. **Done.** Create a collection and upload documents.
 
-For cross-site production deployments, enable secure session cookies and set `SameSite=none` through `BIGRAG_SESSION_COOKIE_*` bootstrap values or the instance settings API. Same-site subdomain deployments can usually keep `SameSite=lax`.
+Once the first account exists, the page is closed and everyone else signs in at **Sign in to bigRAG**. See [Security](/docs/concepts/security) for sessions and roles.
 
-## Route map
+## Pages
 
-| Path | Purpose |
-|------|---------|
-| `/setup` | One-time page to create the first admin account. Disappears once `needs_setup: false`. |
-| `/onboarding` | Authenticated first-run instance setup outside the dashboard shell. Shows embedding setup and vector config. The vector config **Save and Finish** action saves Turbopuffer API key, region, namespace prefix, and optional base URL, then continues to `/overview`. Completed instances that open `/onboarding` redirect back to `/overview`. |
-| `/login` | Email + password login for admins and members. |
-| `/overview` | Platform-wide stats — collection count, document states, stored token count, queue depth, readiness, and worker heartbeat. |
-| `/collections` | List, create, delete, and search collections. |
-| `/collections/[name]` | Collection overview with configuration badges, status counts, recent documents, and shortcuts. |
-| `/collections/[name]/documents` | Upload files or folders through resumable upload sessions, filter/search/sort documents with infinite scrolling, inspect status, bulk delete with typed confirmation, and delete individual documents. Uploads are disabled when `/v1/stats` reports no running `bigrag-worker`. |
-| `/collections/[name]/documents/[docId]` | Document detail — chunk viewer, ingestion progress, failed-ingest error, and delete. |
-| `/collections/[name]/connectors` | Redirects to the first available collection connector from the provider catalog. |
-| `/collections/[name]/connectors/s3` | Open the collection-scoped S3/R2 connector workspace with an inline source list, an Add source modal for bucket-prefix credentials, sync progress, manual resync, and schedule controls. Source creation and manual sync are disabled when the worker is offline. |
-| `/collections/[name]/search` | Query tester scoped to the collection — mode segments, top-k control, skip-cache runs, cancel/retry states, result metadata, document filenames, and chunk deep links. |
-| `/collections/[name]/settings` | Edit description, metadata, metadata schema, reranking, chunking, and default query params. |
-| `/chat` | Browser-local playground chat UI; retrieve from one collection, stream cited answers, render safe markdown, and keep local sessions across reloads. |
-| `/models` | Manage [embedding presets](/docs/api-reference/embedding-presets), including provider connection tests and OpenAI-compatible base URLs, plus fallback embedding, retrieval, and chat model settings. |
-| `/mcp` | Mint, scope, rotate, and revoke [MCP server](/docs/api-reference/mcp-servers) credentials for Claude Desktop / Cursor / custom MCP clients. |
-| `/api-keys` | Mint, scope, expire, rotate, test-on-create, and revoke `bigrag_sk_…` keys. Plaintext shown once at creation or rotation. |
-| `/access-logs` | Filterable access-log explorer for query, vector, chat, and evaluation traffic, with latency sorting and detail panels. |
-| `/usage` | Usage and cost explorer for requests, indexed data, tokens, average latency, and timeline trends. |
-| `/audit` | Filterable immutable admin audit trail with actor, action, resource, result, IP, redacted metadata detail, and timestamp details. |
-| `/webhooks` | Register, test, and delete webhooks. Delivery history and replay are available through the API. The page warns when data-operation deliveries are blocked by an offline worker. |
-| `/connectors` | Review S3/R2 source state across collections. |
-| `/settings` | Operator-console settings workspace for account, platform health, security, data flow, and vector storage. |
-| `/evals` | Run golden-set retrieval evaluations. |
+Admins see every page in the sidebar. Members don't see the admin pages (Connectors, Webhooks, API keys, MCP servers, Access log, Audit log and Users), and the server refuses them those routes anyway.
 
-Unknown admin routes render the built-in 404 screen with links back to overview and collections. Unexpected route render failures use the admin 500 screen with a retry action, overview fallback, and a readable error-details panel showing the boundary error message, cause, and digest when available.
+| Page | Path | What it does |
+| --- | --- | --- |
+| Overview | `/` | Collections, documents, chunks and queries at a glance, ingestion that is running or failed, and readiness of Postgres, docling-serve and the embedding provider. |
+| Collections | `/collections` | Every collection with its model and counts. **New collection** sets the name, embedding model, dimension, chunking, reranking, and under advanced options a tenant field and a metadata schema. |
+| Chat | `/chat` | Ask one collection a question and get a streamed, cited answer. See [Chat](/docs/concepts/chat). |
+| Evaluations | `/evaluations` | Run a golden set against a collection and read recall@k, MRR and nDCG per query. See [Evaluation](/docs/concepts/evaluation). |
+| Models | `/models` | Embedding presets: provider, model, dimension, base URL and key, with a connection test. Collections created from a preset copy it. |
+| Connectors | `/connectors` | S3 and R2 sources across every collection, their status, schedule and recent syncs. See [Connectors](/docs/concepts/connectors). |
+| Webhooks | `/webhooks` | Add webhooks, send a test, read delivery history and replay a delivery. See [Webhooks](/docs/concepts/webhooks). |
+| API keys | `/api-keys` | Mint keys with scopes, an expiry, a pinned collection or a tenant. The key is shown once. Rotate, turn off or delete. |
+| MCP servers | `/mcp-servers` | Credentials for MCP clients, optionally pinned to one collection, with ready-made client configs. See [MCP](/docs/sdks/mcp). |
+| Usage | `/usage` | Queries, embedding tokens and their estimated cost, storage and latency, per collection and over time. |
+| Access log | `/access-log` | Search, chat, evaluation and raw vector traffic, with filters and latency. |
+| Audit log | `/audit` | Every change: who, what, when and from where. |
+| Users | `/users` | Admins add accounts, change roles, reset passwords and remove people. |
+| Settings | `/settings` | Your account, and the instance's runtime settings. |
 
-The sidebar is grouped by operator task: Workspace, Interfaces, Observability, and Administration. Member accounts only see destinations available to their role.
+## A collection
 
-## Settings sections
+Opening a collection shows its tabs:
 
-The `/models` page owns reusable embedding presets and runtime model settings. `/models` opens embedding presets by default; `/models?tab=settings` opens fallback embedding, retrieval, and chat settings; `/models?tab=settings&group=search` and `/models?tab=settings&group=chat` focus one model settings panel.
+- **Overview**: model, chunking, counts by status and recent documents.
+- **Documents**: upload files or folders with resumable uploads, add metadata JSON for the batch, filter by status, and select documents to delete or reprocess. Each document shows its status and ingestion steps as they happen.
+- **Search**: try a query in semantic, keyword or hybrid mode, with top k, a minimum score and filters, and see each result's score and text.
+- **Connectors**: this collection's S3 and R2 sources.
+- **Settings**: description, metadata, chunking, reranking and default search options. The embedding model and tenant field can't change.
 
-The `/connectors` page lists configured S3/R2 sources across collections. Collection connector pages show source rows inline and open source creation in a modal; they own per-source credentials, schedule changes, manual sync, source deletion with confirmation, and sync-job progress through `/v1/connectors/s3/*`. Cloudflare R2 endpoint URLs set the connector signing region to `auto`.
+A document's page shows its facts (type, size, content hash, chunking, enrichment), its progress or error, its chunks, and for multimodal collections its elements: tables, pictures and equations with their summaries. You can cancel a document that is still ingesting, reprocess it, or delete it.
 
-The Settings Vector storage tab exposes the saved Turbopuffer API key state, public-region dropdown, namespace prefix, and optional base URL through the same instance settings API.
+## Settings
 
-Settings accepts tab values via query param: `/settings?tab=account`, `/settings?tab=health`, `/settings?tab=security`, `/settings?tab=data`, and `/settings?tab=vector_store`.
+**Settings** has a page per group:
 
-| Group | Section | Reads from | Writes to |
-|-------|---------|-----------|-----------|
-| **Personal** | Account | `GET /v1/auth/me` | `PATCH /v1/admin/users/{user_id}`, `POST /v1/auth/password`, `POST /v1/auth/logout-all` |
-| **Operate** | Health | `GET /health/ready`, `GET /v1/status/overview` | — |
-| **Operate** | Security | `GET /v1/admin/settings` | `PUT /v1/admin/settings`, `POST /v1/admin/settings/embedding-cache/purge` |
-| **Operate** | Data | `GET /v1/admin/settings` | `PUT /v1/admin/settings` |
-| **Operate** | Vector storage | `GET /v1/admin/settings` | `PUT /v1/admin/settings` |
+| Page | Holds |
+| --- | --- |
+| Account | Your name and email, your password, and **Sign out everywhere**. |
+| Security | CORS origins, trusted proxies, session cookie options, allowed model base URLs, local webhooks, the embedding cache. |
+| Ingestion | Upload limits, OCR, conversion timeout, batch size, raw vector limits, queue depth, connector limits. |
+| Search | Embedding concurrency, the query embedding cache, and the fallback embedding model. |
+| Chat | The default chat provider, model, base URL, temperature and context size, the instance chat key, and your own saved chat key. |
+| Webhooks | Delivery timeout, retry delays and the webhook limit. |
+| Retention | How long query logs, access logs, webhook deliveries, upload history and cached embeddings are kept. |
+| About | The version and links. |
 
-## Polling updates
+Admins change instance settings; changes apply at once, with no restart. Every setting is listed in [Configuration](/docs/getting-started/configuration#runtime-settings).
 
-The admin UI does not open sockets. Page header numbers use lightweight REST status endpoints and React Query polling:
+## Development
 
-| Surface | Endpoint | Interval |
-|---------|----------|----------|
-| Overview | `GET /v1/status/overview` | 5 seconds |
-| Usage | `GET /v1/status/usage?window_days=...` | 5 seconds |
-| Access log header cards | `GET /v1/admin/status/access?window_days=...` | 5 seconds |
-
-Platform, collection, usage, and access-log stat endpoints are uncached so reloads and manual refreshes reflect the latest totals. Readiness and provider health checks may still cache dependency probes because they are not document or traffic stats.
-
-The collection documents page keeps pagination on REST fetches for initial load, filter changes, loading more rows, and the toolbar refresh button. It does not auto-refresh the document list. Document detail pages may poll the single-document endpoint every 5 seconds while a document is still `pending` or `processing`, then stop once the document is `ready` or `failed`.
-
-**Worker-offline UX:** The overview status response drives the offline indicator. When `workers.online` is `false`, the admin UI shows `bigrag-worker is offline`, includes the last heartbeat age when available, and disables actions that would enqueue uploads, S3 source sync, or manual S3 resync. Missing worker stats are treated as unknown, so actions remain available until an offline heartbeat is confirmed.
-
-**Large upload progress:** After a large local upload starts, the collection documents page polls `GET /v1/collections/{collection}/upload-sessions/{session_id}` every 2 seconds while the upload session is active and visible. The panel renders the active summary plus a small item window that prioritizes active and failed files before older completed rows, so 10,000-file uploads do not require 10,000 document status reads. If a linked document is deleted while the upload session remains visible, the item is treated as canceled rather than active queued work. Terminal sessions are removed automatically once no active or failed work remains.
-
-**S3/R2:** The S3 connector page polls source and sync-job REST endpoints every 2 seconds. The sync monitor shows object scanning, concurrent download/update progress, remote deletion cleanup, and queued-for-ingestion completion; document conversion and indexing continue through the normal document progress surfaces.
-
-Upload progress restoration is browser-local admin UI state. Upload session IDs are persisted in local storage so a collection's upload panel can resume polling after navigation; stale upload-session IDs are cleared without a failure alert when the API returns `404`. Chat turns are in-memory only and are not persisted in browser storage or the REST API.
-
-## Chat specifics
-
-The chat UI sends each turn to `POST /v1/chat`. Retrieval, prompt assembly, provider calls, and citations happen on the backend; chat messages and conversations are not persisted anywhere. The saved chat provider key stays on the backend — preference responses only expose whether a key is configured. Preferences such as model, temperature, `top_k`, search mode, rerank preference, and system prompt persist via `/v1/auth/preferences`.
-
-Playground answers render safe CommonMark/GFM Markdown, including emphasis, lists, task lists, code, blockquotes, links, and tables. Raw HTML is not enabled, and source citations remain clickable inside rendered Markdown.
-
-Source cards keep long extracted snippets inside the chat column, including compact JSON, IDs, and other unbroken tokens from synthetic or machine-generated documents.
-
-The empty chat screen does not show generic default prompts. After a collection is selected, operators can generate five random starter questions using the saved chat provider key. The backend samples that collection's ready documents and chunks, saves the latest generated set for the collection, and returns that saved set after reloads.
-
-### Citations
-
-Retrieved chunks carry citation provenance — `document_id`, `document_filename`, `chunk_index`, and Docling-derived `page_no` / `char_start` / `char_end` (see [`ChatSource`](/docs/api-reference/chat)). The backend hands source IDs, filenames, chunk labels, document metadata, and chunk text to the LLM and instructs the model to cite with bracketed numbers. If a question names an exact document UUID, the backend can add that document's metadata as a source even when the matching chunk text was not retrieved. In the rendered answer, `[N]` and grouped `[N,M]` citations are clickable, expand the answer's **Sources** section, and scroll to matching source cards; source cards deep-link to the document chunk when the document is available.
-
-<Callout type="info">
-The admin UI uses session cookies exclusively. To automate anything the admin UI does, mint an API key at `/api-keys` and use it with one of the [SDKs](/docs/sdks/typescript) — or with raw HTTP using the same REST endpoints.
-</Callout>
-
-## When to skip the Admin UI
-
-- **Pure backend deployment** — no admin UI process, everything via API keys and SDKs. Set `BIGRAG_ENV=prod`, use [`POST /v1/auth/setup`](/docs/api-reference/authentication) from an admin workstation to bootstrap, then create at least one embedding preset through the admin API before indexing documents.
-- **Embedded experiences** — if you're surfacing search inside your own app, skip admin UI and build against the [query API](/docs/api-reference/query).
-- **Read-only operators** — create a `member` account; they get `/overview`, `/collections` (read), and `/chat` but can't mutate.
+In a checkout, `bin/dev` runs the admin UI with Vite on `http://localhost:3000`, proxying the API to the Go server on port 4001. See [Installation](/docs/getting-started/installation).
