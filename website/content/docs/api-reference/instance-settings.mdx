@@ -1,64 +1,43 @@
 ---
-title: Instance Settings
-description: Admin-only runtime configuration registry.
+title: Instance settings
+description: Read and change the runtime settings that bigRAG keeps in Postgres, test them, reset them and purge the embedding cache.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+Runtime settings are kept in Postgres and change without a restart: every process picks up a change within moments. Environment variables cover what must be known at startup. What each setting does is listed under [Configuration](/docs/getting-started/configuration#runtime-settings).
 
-Base path: `/v1/admin/settings`
+All routes here are **admin**.
 
-Session admin only. These endpoints manage the database-backed runtime settings registry used by the API and admin UI. The admin UI shows a curated subset of this registry; deployment-sensitive settings such as CORS origins and session-cookie policy are intentionally managed through bootstrap config, this API, or SDK automation. Secret settings are Fernet-encrypted at rest and redacted on read.
+## Get settings
 
-## Admin UI vs API registry
+```
+GET /v1/admin/settings
+```
 
-| Surface | Use it for |
-|---------|------------|
-| `/settings → Security` | Trusted proxy ranges, outbound provider URL policy, private-network escape hatches, local webhook policy, and embedding-cache posture |
-| Deployment config or this API | CORS origins and session-cookie flags: `cors_origins`, `session_cookie_secure`, `session_cookie_samesite`, and `session_cookie_domain`. These can lock admins out when changed incorrectly, so they are best handled deliberately during deployment |
-| Other Settings pages | Ingestion, queue, retention, webhooks, model defaults, and Turbopuffer search settings |
-
-## Endpoints
-
-<Accordions type="multiple">
-<Accordion title="GET /v1/admin/settings — List settings">
-
-Returns the setting registry plus current public values.
+```bash
+curl -b cookies.txt "$BIGRAG_URL/v1/admin/settings"
+```
 
 ```json
 {
   "specs": [
     {
-      "key": "trusted_proxies",
-      "group": "security",
-      "label": "Trusted proxies",
-      "kind": "string_list",
-      "default": [],
-      "secret": false
-    },
-    {
-      "key": "embedding_cache_mode",
-      "group": "security",
-      "label": "Embedding cache mode",
-      "kind": "select",
-      "default": "encrypted",
-      "options": ["encrypted", "disabled"],
+      "key": "max_upload_size_mb",
+      "group": "ingestion",
+      "label": "Max upload size",
+      "description": "Maximum size for a single uploaded document in MB.",
+      "kind": "int",
+      "default": 64,
+      "options": [],
+      "min": 1,
+      "max": 1024,
       "secret": false
     }
   ],
   "values": {
-    "trusted_proxies": {
-      "key": "trusted_proxies",
-      "value": ["10.0.0.0/8"],
+    "max_upload_size_mb": {
+      "key": "max_upload_size_mb",
+      "value": 64,
       "has_value": true,
-      "source": "database",
-      "updated_at": "2026-05-07T12:00:00Z",
-      "updated_by": "..."
-    },
-    "embedding_cache_mode": {
-      "key": "embedding_cache_mode",
-      "value": "encrypted",
-      "has_value": false,
       "source": "default",
       "updated_at": null,
       "updated_by": null
@@ -67,76 +46,114 @@ Returns the setting registry plus current public values.
 }
 ```
 
-Secret values return `value: null` and `has_value: true` when saved. Secret specs also return `default: null`, even when a bootstrap or runtime default exists.
+`specs` describes every setting. `kind` is `bool`, `int`, `float`, `string`, `string_list`, `int_list`, `select` (one of `options`) or `secret`. `group` is `security`, `ingestion`, `queue`, `search`, `chat`, `webhooks` or `retention`.
 
-</Accordion>
+`values` holds the current value of each. `source` is `database` (set here), `bootstrap` (from `BIGRAG_EMBEDDING_API_KEY` or `BIGRAG_CHAT_API_KEY`) or `default`. Secrets are never returned: their `value` is `null` and `has_value` says whether one is set.
 
-<Accordion title="PUT /v1/admin/settings — Update settings">
+## Change settings
 
-```json
-{
-  "values": {
-    "trusted_proxies": ["10.0.0.0/8"],
-    "embedding_cache_mode": "encrypted",
-    "webhook_retry_delays": [10, 30, 90]
-  }
-}
+```
+PUT /v1/admin/settings
 ```
 
-Unknown keys and invalid values return `400`. Successful changed updates are audited as `instance_settings.update` and apply immediately to the running API. Values that already match the active setting are ignored, so saving an unchanged panel does not create database overrides. The update path runs the relevant service validation probes once before changed settings are persisted.
-
-Deployment-managed security keys use the same endpoint when you intentionally automate them:
-
 ```json
-{
-  "values": {
-    "cors_origins": ["https://admin.example.com"],
-    "session_cookie_secure": true,
-    "session_cookie_samesite": "none",
-    "session_cookie_domain": ".example.com"
-  }
-}
+{ "values": { "max_upload_size_mb": 128, "cors_origins": ["https://app.example.com"] } }
 ```
 
-Other notable settings groups:
+Send only the keys to change. Each value is checked against its kind, bounds and options. An unknown key or a bad value answers `422` with the problems per key, and nothing is saved. A secret set to `""` is removed. Secrets are sealed with `BIGRAG_SECRETS_KEY`.
 
-- **Ingestion caps:** `max_vector_upsert_count`, `max_vector_delete_count`, `max_vector_text_chars`, `max_vector_metadata_bytes`
-- **Queue:** `queue_max_depth`, `connector_download_concurrency` (default `10`), `connector_max_delete_percent`
-- **Turbopuffer:** `turbopuffer_api_key`, `turbopuffer_base_url`, `turbopuffer_region`, `turbopuffer_namespace_prefix` (the admin UI renders `turbopuffer_region` as a public-region dropdown while the API accepts the stored string value)
+`200` returns the same body as `GET`.
 
-Turbopuffer connection changes are validated before they are saved and apply to the running API. Custom `turbopuffer_base_url` values must be normalized HTTPS roots that pass outbound URL safety checks. UI-visible settings can be changed from the admin UI; registry keys not rendered in the UI remain available through this API and the SDK admin settings resources.
+## Test settings
 
-</Accordion>
-
-<Accordion title="POST /v1/admin/settings/test — Test settings">
-
-Validates submitted values without saving them. Turbopuffer settings run the same connectivity validation used by save operations. Useful for SDKs and automation that want a dry run.
-
-```json
-{ "values": { "turbopuffer_api_key": "tpuf_...", "turbopuffer_region": "aws-us-east-1", "turbopuffer_namespace_prefix": "prod_" } }
+```
+POST /v1/admin/settings/test
 ```
 
-</Accordion>
-
-<Accordion title="POST /v1/admin/settings/reset — Reset settings">
+Takes the same body as `PUT` and only validates it.
 
 ```json
-{ "keys": ["trusted_proxies", "embedding_cache_mode"] }
+{ "status": "ok", "checked": ["max_upload_size_mb"], "message": "These settings are valid." }
 ```
 
-An empty `keys` array resets every registered instance setting back to its default/bootstrap value, including settings not shown in the admin UI. Successful resets are audited as `instance_settings.reset`. The admin UI does not expose a general Reset button for settings panels.
+`422` if any value is invalid.
 
-</Accordion>
+## Reset settings
 
-<Accordion title="POST /v1/admin/settings/embedding-cache/purge — Purge embedding cache">
-
-Deletes every row from the persistent embedding cache. Use this after key rotation, before moving data to another environment, or when an operator wants future ingestion to request fresh embeddings.
-
-**Response** `200`:
+```
+POST /v1/admin/settings/reset
+```
 
 ```json
-{ "status": "ok", "message": "Purged 128 embedding cache rows" }
+{ "keys": ["max_upload_size_mb"] }
 ```
 
-</Accordion>
-</Accordions>
+Removes the stored values, so the keys fall back to their bootstrap value or default. An empty or missing `keys` resets every setting. An unknown key answers `422`.
+
+```json
+{ "status": "ok", "message": "Settings reset." }
+```
+
+## Purge the embedding cache
+
+```
+POST /v1/admin/settings/embedding-cache/purge
+```
+
+Deletes every row of the persistent chunk embedding cache.
+
+```json
+{ "status": "ok", "message": "Purged 1204 embedding cache rows." }
+```
+
+## Settings at a glance
+
+| Key | Kind | Default | Bounds |
+| --- | --- | --- | --- |
+| `cors_origins` | string_list | `[]` | |
+| `trusted_proxies` | string_list | `[]` | CIDR ranges |
+| `session_cookie_secure` | bool | `false` | |
+| `session_cookie_samesite` | select | `lax` | `lax`, `strict`, `none` |
+| `session_cookie_domain` | string | none | |
+| `allowed_embedding_base_urls` | string_list | `[]` | |
+| `allow_private_embedding_base_urls` | bool | `false` | |
+| `allowed_chat_base_urls` | string_list | `[]` | |
+| `allow_private_chat_base_urls` | bool | `false` | |
+| `allow_local_webhooks` | bool | `false` | |
+| `embedding_cache_mode` | select | `encrypted` | `encrypted`, `disabled` |
+| `max_upload_size_mb` | int | `64` | 1 to 1024 |
+| `max_batch_upload_size_mb` | int | `128` | 1 to 102400 |
+| `max_upload_session_files` | int | `10000` | 1 to 100000 |
+| `max_upload_session_size_mb` | int | `102400` | 1 to 1048576 |
+| `conversion_ocr_enabled` | bool | `true` | |
+| `conversion_timeout` | int | `300` | 10 to 86400 seconds |
+| `ingestion_batch_size` | int | `512` | 1 to 4096 |
+| `max_vector_upsert_count` | int | `1000` | 1 to 1000000 |
+| `max_vector_delete_count` | int | `10000` | 1 to 1000000 |
+| `max_vector_text_chars` | int | `100000` | 0 to 10000000 |
+| `max_vector_metadata_bytes` | int | `65536` | 0 to 10485760 |
+| `queue_max_depth` | int | `10000` | 1 to 10000000 |
+| `connector_max_delete_percent` | int | `50` | 1 to 100 |
+| `connector_download_concurrency` | int | `10` | 1 to 64 |
+| `embedding_concurrency` | int | `8` | 1 to 1024 |
+| `query_embedding_cache_ttl` | int | `300` | 0 to 604800 seconds |
+| `embedding_provider` | select | `openai` | `openai`, `openai_compatible`, `cohere`, `voyage` |
+| `embedding_model` | string | `text-embedding-3-small` | |
+| `embedding_dimension` | int | `1536` | 64 to 4096 |
+| `embedding_base_url` | string | none | |
+| `embedding_api_key` | secret | none | |
+| `chat_provider` | select | `openai` | `openai`, `openai_compatible` |
+| `chat_model` | string | `gpt-4.1` | |
+| `chat_base_url` | string | none | |
+| `chat_temperature` | float | `0.2` | 0 to 2 |
+| `chat_max_context_chars` | int | `120000` | 1000 to 2000000 |
+| `chat_api_key` | secret | none | |
+| `webhook_delivery_timeout` | int | `10` | 1 to 300 seconds |
+| `webhook_retry_delays` | int_list | `[10, 30, 90]` | seconds |
+| `webhook_max_count` | int | `50` | 0 to 10000 |
+| `query_log_retention_days` | int | `90` | 1 to 3650 |
+| `access_log_retention_days` | int | `90` | 1 to 3650 |
+| `webhook_delivery_retention_days` | int | `90` | 1 to 3650 |
+| `upload_session_item_retention_hours` | int | `168` | 1 to 87600 |
+| `embedding_cache_retention_days` | int | `30` | 0 to 3650 |
+| `embedding_cache_max_rows` | int | `0` | 0 (unlimited) to 1000000000 |

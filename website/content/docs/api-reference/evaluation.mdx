@@ -1,89 +1,86 @@
 ---
 title: Evaluation
-description: Measure retrieval quality against a labelled query set.
+description: Measure retrieval quality on a collection with recall, MRR and nDCG over a set of labelled queries.
 ---
-
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
 
 ```
 POST /v1/evaluation
 ```
 
-Runs a batch of queries against a collection and scores the retrieved chunks against a labelled set of expected document IDs. Used to catch regressions when tweaking chunk size, embedding model, reranking, or search mode.
+Scope `query:read`. Runs each case as a search on one collection and scores the results against the IDs you expect. See [Evaluation](/docs/concepts/evaluation) for how to build a test set.
 
-Accepts a session cookie or an API key with `query:read`.
+A pinned key gets `403` for any other collection. On a collection split by tenant, a key with a tenant searches only its tenant.
 
-The admin UI exposes the same runner under **Settings → Evaluation**.
+## Request
 
-<Accordions type="multiple">
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `collection` | string | | Required. |
+| `cases` | array | | Required. 1 to 500 cases. |
+| `top_k` | integer | 10 | 1 to 100. |
+| `search_mode` | string | `semantic` | `semantic`, `keyword` or `hybrid`. The collection's default mode isn't used. |
+| `filters` | object | | Applied to cases without their own `filters`. See [Filters](/docs/api-reference/query#filters). |
+| `cases[].query` | string | | Required. |
+| `cases[].relevant_ids` | string[] | | Required. Document IDs, or vector IDs for raw vectors. |
+| `cases[].top_k` | integer | the request's `top_k` | 1 to 100. |
+| `cases[].filters` | object | the request's `filters` | |
 
-<Accordion title="POST /v1/evaluation — Run evaluation">
+The body may be up to 8 MiB. Reranking follows the collection's `reranking_enabled`. `min_score` isn't applied.
 
-**Request:**
-
-```json
-{
-  "collection": "knowledge_base",
-  "search_mode": "hybrid",
-  "top_k": 10,
-  "filters": { "department": "support" },
-  "cases": [
-    {
-      "query": "how do I rotate an API key?",
-      "relevant_ids": ["doc-abc-123", "doc-abc-456"]
-    },
-    {
-      "query": "what's the PTO policy?",
-      "relevant_ids": ["doc-def-789"],
-      "filters": { "region": "us" },
-      "top_k": 5
-    }
-  ]
-}
+```bash
+curl -X POST "$BIGRAG_URL/v1/evaluation" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "collection": "docs",
+    "top_k": 5,
+    "search_mode": "hybrid",
+    "cases": [
+      { "query": "refund window", "relevant_ids": ["0193a8f2-6c1e-7b3a-9d2f-4e5a6b7c8d9e"] }
+    ]
+  }'
 ```
 
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `collection` | string | yes | Target collection name |
-| `cases[]` | array | yes | 1–500 labelled cases |
-| `cases[].query` | string | yes | Non-empty |
-| `cases[].relevant_ids` | string[] | yes | Document IDs (or chunk IDs of the form `<doc>#<n>`); at least one |
-| `cases[].filters` | object | no | Per-case metadata filters; overrides request-level `filters` for that case |
-| `cases[].top_k` | integer | no | 1–100. Overrides the request-level `top_k` for this case |
-| `filters` | object | no | Request-level metadata filters applied to cases that omit `cases[].filters` |
-| `top_k` | integer | no | 1–100, default `10`. Used when a case omits its own `top_k` |
-| `search_mode` | string | no | `semantic` (default), `keyword`, or `hybrid` |
-
-The collection's saved reranking config is applied automatically — there is no `rerank` flag.
-
-**Response:**
+## Response
 
 ```json
 {
-  "collection": "knowledge_base",
-  "total_cases": 2,
-  "recall_at_k_avg": 0.85,
-  "mrr": 0.73,
-  "ndcg_at_k_avg": 0.81,
+  "collection": "docs",
+  "total_cases": 1,
+  "recall_at_k_avg": 1,
+  "mrr": 1,
+  "ndcg_at_k_avg": 1,
   "per_case": [
     {
-      "query": "how do I rotate an API key?",
-      "hit_ids": ["doc-abc-123", "doc-xyz-001", "doc-abc-456"],
-      "expected_ids": ["doc-abc-123", "doc-abc-456"],
-      "recall_at_k": 1.0,
-      "reciprocal_rank": 1.0,
-      "ndcg_at_k": 0.91
+      "query": "refund window",
+      "hit_ids": ["0193a8f2-6c1e-7b3a-9d2f-4e5a6b7c8d9e", "0193b1c4-…"],
+      "expected_ids": ["0193a8f2-6c1e-7b3a-9d2f-4e5a6b7c8d9e"],
+      "recall_at_k": 1,
+      "reciprocal_rank": 1,
+      "ndcg_at_k": 1
     }
   ]
 }
 ```
 
-**Metrics:**
+`hit_ids` lists each result's document ID in rank order, or the vector ID for raw vectors. A document with several matching chunks appears more than once.
 
-- **Recall@k** — fraction of `relevant_ids` that appear anywhere in the top-k hits
-- **MRR** — `1 / rank` of the first relevant hit, averaged across cases
-- **nDCG@k** — rank-discounted relevance, averaged across cases
+| Metric | Meaning |
+| --- | --- |
+| `recall_at_k` | Share of `relevant_ids` found in the top `k`. |
+| `reciprocal_rank` | 1 divided by the rank of the first relevant hit, or 0. |
+| `ndcg_at_k` | Discounted gain of relevant hits against an ideal ranking. |
 
-</Accordion>
+Averages are over all cases. Every value is rounded to four decimals.
 
-</Accordions>
+## Errors
+
+| Status | When |
+| --- | --- |
+| `400` | The filter is invalid, the collection has no embedding model, or it is split by tenant and the key has no tenant. |
+| `403` | The key is pinned to another collection. |
+| `404` | No such collection. |
+| `413` | The body is over 8 MiB. |
+| `422` | A field is invalid, such as `cases.2.relevant_ids`. |
+| `502` | The embedding provider failed (code `upstream_error`). |
+
+Each run is written to the [access log](/docs/api-reference/audit#access-log) as `evaluation.run`. Evaluation searches also count in the query log.

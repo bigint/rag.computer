@@ -1,106 +1,86 @@
 ---
 title: Chat
-description: Stateless playground chat API with retrieval, generated answers, and citations.
+description: Grounded answers over a collection, streamed as server-sent events or returned as JSON, plus suggested questions.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+Chat is stateless. Each request searches one collection, sends the best chunks to an OpenAI or OpenAI-compatible model, and returns the answer with its sources. bigRAG doesn't store conversations. See [Chat](/docs/concepts/chat).
 
-Base path: `/v1/chat`
+A pinned key gets `404` for any other collection. On a collection split by tenant, a key with a tenant retrieves only its tenant's chunks.
 
-The chat API retrieves chunks from a collection, builds the grounded prompt on the backend, calls the configured chat provider, and returns cited answers. Source context includes document IDs, filenames, chunk labels, document metadata, and chunk text. It does not store chat messages or conversations.
-
-Accepts session auth and API-key auth. Scoped API keys can use chat when granted `chat:write`; collection-pinned keys can only chat against their pinned collection.
-
-**Provider configuration:**
-
-- Supported providers: `openai` and `openai_compatible`. Save the provider key in the admin UI at `chat.openai_key`.
-- API clients can also pass `provider_api_key` per request to bypass the saved key.
-- `BIGRAG_CHAT_API_KEY` is an instance-level fallback for the default OpenAI chat endpoint only. If `chat_base_url` or request `provider_base_url` points to a non-default OpenAI-compatible endpoint, a saved chat key or `provider_api_key` is required — the instance fallback key is rejected before any provider call.
-
-<Accordions type="multiple">
-
-<Accordion title="GET /POST /v1/chat/question-suggestions — Question suggestions">
-
-```
-GET /v1/chat/question-suggestions?collection=handbook
-POST /v1/chat/question-suggestions
-```
-
-`GET` returns the last generated starter-question set for the collection, or an empty set when none has been generated.
-
-`POST` uses the saved chat/OpenAI key from the current user's preferences or the instance fallback when the default OpenAI endpoint is in use. With a non-default chat base URL, question generation requires a saved chat key because it cannot accept a per-request provider key.
-
-**POST body:**
-
-```json
-{
-  "collection": "handbook",
-  "model": "gpt-4.1",
-  "temperature": 0.7
-}
-```
-
-**Response:**
-
-```json
-{
-  "collection": "handbook",
-  "questions": [
-    "What is the PTO approval flow?",
-    "Which source defines receipt requirements?",
-    "Who reviews escalation requests?",
-    "What exceptions should be cited?",
-    "How do reimbursement limits work?"
-  ],
-  "generated_at": "2026-05-16T04:45:00+00:00",
-  "model": "gpt-4.1"
-}
-```
-
-</Accordion>
-
-<Accordion title="POST /v1/chat — Create chat turn">
+## Send a message
 
 ```
 POST /v1/chat
 ```
 
-**Request body:**
+Scope `chat:write`.
 
-```json
-{
-  "collection": "handbook",
-  "message": "What is the PTO approval policy?",
-  "model": "gpt-4.1",
-  "top_k": 8,
-  "search_mode": "hybrid",
-  "rerank": true,
-  "multimodal": true,
-  "stream": false
-}
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `message` | string | | Required. Up to 200,000 characters. The first 16,000 are used for retrieval. |
+| `collection` | string | | Required. Up to 120 characters. |
+| `stream` | boolean | `true` | `false` returns one JSON response. |
+| `model_provider` | string | `chat_provider` setting | `openai` or `openai_compatible`. |
+| `model` | string | `chat_model` setting (`gpt-4.1`) | 1 to 120 characters. |
+| `temperature` | number | `chat_temperature` setting (0.2) | 0 to 2. |
+| `top_k` | integer | the collection's `default_top_k` | 1 to 100. |
+| `search_mode` | string | the collection's `default_search_mode` | `semantic`, `keyword` or `hybrid`. |
+| `min_score` | number | the collection's `default_min_score` | |
+| `rerank` | boolean | the collection's `reranking_enabled` | |
+| `filters` | object | | See [Filters](/docs/api-reference/query#filters). |
+| `multimodal` | boolean | `false` | Include extracted elements in the context, on multimodal collections. |
+| `system_prompt` | string | a built-in grounded prompt | Up to 20,000 characters. |
+| `provider_api_key` | string | | Up to 10,000 characters. Used for this request only. |
+| `provider_base_url` | string | `chat_base_url` setting | Up to 2,000 characters. |
+
+The body may be up to 4 MiB. When the mode is `semantic` and the message contains an ID-like token, such as an order number, the search runs as `hybrid` so exact matches are found.
+
+The context sent to the model is capped at `chat_max_context_chars` (120000) characters.
+
+### API key
+
+The model key is the first of:
+
+1. `provider_api_key` in the request.
+2. The caller's saved key, set with [preferences](/docs/api-reference/preferences). API keys have no saved key.
+3. The instance key, the `chat_api_key` setting.
+
+The instance key is only sent to the default OpenAI URL or the `chat_base_url` setting. Passing `provider_base_url` with only the instance key answers `400`. Base URLs are checked against `allowed_chat_base_urls` and `allow_private_chat_base_urls`. If OpenAI rejects a saved key, the key is cleared and you must save a new one.
+
+### Streaming
+
+With `stream` on, the response is `text/event-stream`. Events arrive in this order:
+
+| Event | Data |
+| --- | --- |
+| `user_message` | A message object for your message. |
+| `sources` | `{collection, sources, timings}`. |
+| `delta` | `{delta}`, a piece of the answer. Many arrive. |
+| `assistant_message` | The full answer as a message object. |
+| `done` | `{}` |
+
+Then a final `data: [DONE]` line. A `: heartbeat` comment is sent at the start and after 15 seconds without other output. If something fails after the stream has started, you get an `error` event with `{error}` and then `[DONE]`. Problems found before the stream starts, such as validation, an unknown collection or a missing tenant, answer as normal JSON errors.
+
+```bash
+curl -N -X POST "$BIGRAG_URL/v1/chat" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"collection": "docs", "message": "What is the refund window?"}'
 ```
 
-Non-streaming responses include the current user message, current assistant message, sources, and timings.
+```
+: heartbeat
 
-Set `multimodal: true` to include retrieved element text, captions, and generated summaries when the collection has `multimodal_enabled`. Source objects include `multimodal_elements` hydrated from the retrieved chunk's own document inside the requested collection. bigRAG does not retain binary image payloads after ingestion staging cleanup.
-
-When `search_mode` is `semantic` and the message contains identifier-like tokens such as UUIDs, chat uses hybrid retrieval for that turn so exact IDs and error codes are matched lexically. The response retrieval payload includes both `requested_search_mode` and the effective `search_mode`. If the message names a document UUID in the selected collection, the source list can include a metadata-only source for that document.
-
-**Streaming:** Set `stream: true` to receive Server-Sent Events:
-
-```text
 event: user_message
-data: {"id":"...","role":"user","content":"..."}
+data: {"id":"0193…","role":"user","content":"What is the refund window?","status":"complete",…}
 
 event: sources
-data: {"collection":"handbook","sources":[...],"timings":{"cache_hit":false,"total_ms":42.1}}
+data: {"collection":"docs","sources":[…],"timings":{…}}
 
 event: delta
-data: {"delta":"PTO"}
+data: {"delta":"Refunds are accepted within 30 days"}
 
 event: assistant_message
-data: {"id":"...","role":"assistant","content":"PTO requires..."}
+data: {"id":"0193…","role":"assistant","content":"Refunds are accepted within 30 days…",…}
 
 event: done
 data: {}
@@ -108,8 +88,89 @@ data: {}
 data: [DONE]
 ```
 
-If provider generation fails after streaming starts, the API emits an `error` event followed by `data: [DONE]`.
+### JSON response
 
-</Accordion>
+With `"stream": false`:
 
-</Accordions>
+```json
+{
+  "message": ChatMessage,
+  "assistant_message": ChatMessage,
+  "sources": [ChatSource],
+  "timings": { "embed_ms": 40.1, "search_ms": 7.3, "rerank_ms": 0, "cache_ms": 0, "total_ms": 48.9, "cache_hit": false }
+}
+```
+
+### Message object
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | Made per response. Not stored. |
+| `role` | string | `user` or `assistant`. |
+| `content` | string | |
+| `status` | string | `complete` or `error`. |
+| `error_message` | string or null | |
+| `model_provider`, `model` | string or null | Set on the assistant message. |
+| `retrieval` | object | On the assistant message: the collection, query, `top_k`, `search_mode`, `requested_search_mode`, `min_score`, `rerank`, `multimodal`, `filters`, sources and timings used. |
+| `sources` | array | |
+| `created_at` | timestamp | |
+
+### Source object
+
+| Field | Type |
+| --- | --- |
+| `id` | string |
+| `text` | string |
+| `score` | number |
+| `document_id`, `document_filename` | string or null |
+| `chunk_index`, `page_no`, `char_start`, `char_end` | integer or null |
+| `multimodal_elements` | array of `{document_id, element_index, kind, text, summary, caption, asset_path, page_no, bbox, metadata}` |
+| `metadata` | object |
+
+### Errors
+
+| Status | When |
+| --- | --- |
+| `400` | No API key is available, the base URL is refused, the instance key can't go to that URL, the filter is invalid, or the collection is split by tenant and the key has no tenant. |
+| `404` | No such collection, or the key is pinned to another. |
+| `413` | The body is over 4 MiB. |
+| `422` | A field is invalid. |
+| `502` | The model or embedding provider failed (code `upstream_error`). Provider messages are passed on with secrets removed. |
+
+Each request is written to the [access log](/docs/api-reference/audit#access-log) as `chat.generate`.
+
+## Get suggested questions
+
+```
+GET /v1/chat/question-suggestions?collection={name}
+```
+
+Scope `chat:read`. Returns the last saved set of questions for the collection.
+
+```json
+{ "collection": "docs", "questions": ["How long is the refund window?", "…"], "generated_at": "2026-12-01T10:00:00Z", "model": "gpt-4.1" }
+```
+
+Before any are made, `questions` is empty and `generated_at` and `model` are `null`.
+
+## Generate suggested questions
+
+```
+POST /v1/chat/question-suggestions
+```
+
+Scope `chat:write`.
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `collection` | string | | Required. |
+| `model` | string | `chat_model` setting | 1 to 120 characters. |
+| `temperature` | number | `chat_temperature` setting | 0 to 2. Raised to at least 0.7. |
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/chat/question-suggestions" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"collection": "docs"}'
+```
+
+Samples chunks from up to 6 ready documents, asks the model for five questions, saves them for the collection, and returns them in the shape above. The key is chosen as for chat, without a request key. A collection with no ready documents answers `400`. A model that doesn't return five questions answers `502`.

@@ -1,63 +1,52 @@
 ---
 title: Usage
-description: Aggregate per-collection usage statistics.
+description: Query volume, latency, storage and estimated embedding cost over a window, overall and per collection.
 ---
-
-import { Callout } from "fumadocs-ui/components/callout";
 
 ```
 GET /v1/usage
+GET /v1/status/usage
 ```
 
-Accepts a session cookie or an API key with `audit:read`. Returns the per-collection resource footprint over a trailing window — useful for quota enforcement, billing, and capacity planning.
+Both answer the same report. Scope `audit:read`. Pinned API keys get `403`.
 
-`GET /v1/status/usage` returns the same response shape for admin UI polling. Collection-pinned API keys cannot use the status variant because it aggregates across collections.
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `window_days` | `30` | 1 to 365. |
 
-## Query parameters
-
-| Parameter | Type | Default | Notes |
-|-----------|------|---------|-------|
-| `window_days` | integer | `30` | 1–365. Sliding window applied to `query_log`. Document totals are lifetime, not windowed. |
-
-## Response
+```bash
+curl "$BIGRAG_URL/v1/usage?window_days=7" -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
 
 ```json
 {
-  "window_days": 30,
-  "queries_total": 9122,
-  "queries_per_day_avg": 304.07,
-  "documents_total": 482,
-  "chunks_total": 18420,
-  "storage_bytes_total": 52428800,
-  "embedding_tokens_total": 1820432,
-  "embedding_cost_usd_estimate": 0.36,
-  "avg_latency_ms": 142.31,
-  "timeline": [
-    {
-      "date": "2026-05-16T00:00:00Z",
-      "queries": 230,
-      "avg_latency_ms": 138.44
-    }
-  ],
+  "window_days": 7,
+  "queries_total": 1400,
+  "queries_per_day_avg": 200,
+  "documents_total": 210,
+  "chunks_total": 18400,
+  "storage_bytes_total": 98000000,
+  "embedding_tokens_total": 4100000,
+  "embedding_cost_usd_estimate": 0.082,
+  "avg_latency_ms": 84.2,
+  "timeline": [{ "date": "2026-12-20T00:00:00Z", "queries": 220, "avg_latency_ms": 81.0 }],
   "by_collection": [
     {
-      "collection": "knowledge_base",
-      "documents": 15,
-      "chunks": 482,
-      "storage_bytes": 52428800,
-      "embedding_tokens": 125000,
-      "embedding_cost_usd_estimate": 0.0250,
-      "queries": 1203,
-      "avg_latency_ms": 142.31
+      "collection": "docs",
+      "documents": 120,
+      "chunks": 9800,
+      "storage_bytes": 51000000,
+      "embedding_tokens": 2300000,
+      "embedding_cost_usd_estimate": 0.046,
+      "queries": 900,
+      "avg_latency_ms": 79.5
     }
   ]
 }
 ```
 
-Cost estimates use a fixed rate card (`text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002`, Cohere `embed-*-v3.0` variants). Self-hosted `openai_compatible` endpoints and any model not in the rate card are reported as `0`.
+Query counts and latency come from the query log, kept for `query_log_retention_days`. Documents, chunks, storage and tokens are current totals, not limited to the window.
 
-## Common patterns
+The cost estimate uses list prices per million tokens for known OpenAI and Cohere v3 models (for example `text-embedding-3-small` at $0.02). Other models count as zero.
 
-- **Billing join:** map `by_collection[].collection` to your own `tenant_id ↔ collection_name` table and invoice. See [Multi-tenant SaaS](/docs/cookbook/multi-tenant-saas).
-- **Quota alert:** poll with `window_days=1` and alert when a tenant's `embedding_tokens` exceeds their plan.
-- **Capacity planning:** pair with [`GET /v1/stats`](/docs/api-reference/health#platform-stats) for global health alongside this per-collection roll-up.
+Per-collection analytics are under [Collections](/docs/api-reference/collections#analytics).

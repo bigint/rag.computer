@@ -1,208 +1,203 @@
 ---
 title: Collections
-description: API endpoints for managing collections.
+description: Create, list, update, truncate and delete collections, and read their stats and query analytics.
 ---
 
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+A collection holds documents and their chunks, with one embedding model and dimension. Its chunks live in their own Postgres table. See [Collections](/docs/concepts/collections).
 
-Base path: `/v1/collections`
+Collection names start with a letter, use letters, digits and underscores, and are at most 128 characters. Routes take the name in the path.
 
-All endpoints require [authentication](/docs/api-reference/authentication) — a session cookie or an API key with `collection:read` (reads), `collection:write` (create / update), or `collection:delete` (delete / truncate).
-
-## CRUD
-
-<Accordions type="multiple">
-<Accordion title="GET /v1/collections — List collections">
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `name` | string | — | Filter by name prefix (case-insensitive) |
-| `limit` | integer | `100` | Results per page (1–1,000) |
-| `offset` | integer | `0` | Pagination offset |
-
-**Response** `200`:
-
-```json
-{
-  "collections": [
-    {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "name": "research_papers",
-      "description": "Academic research papers",
-      "embedding_provider": "openai",
-      "embedding_model": "text-embedding-3-small",
-      "dimension": 1536,
-      "chunk_size": 512,
-      "chunk_overlap": 50,
-      "chunk_strategy": "paragraph",
-      "tenant_field": null,
-      "has_metadata_schema": false,
-      "document_count": 15,
-      "has_api_key": false,
-      "embedding_preset_id": null,
-      "reranking_enabled": false,
-      "reranking_model": "rerank-v3.5",
-      "has_reranking_api_key": false,
-      "multimodal_enabled": false,
-      "multimodal_enrichment_enabled": false,
-      "default_top_k": 10,
-      "default_min_score": null,
-      "default_search_mode": "semantic",
-      "metadata": {},
-      "created_at": "2026-04-01T00:00:00Z",
-      "updated_at": "2026-04-01T12:00:00Z"
-    }
-  ],
-  "total": 1
-}
-```
-
-</Accordion>
-
-<Accordion title="POST /v1/collections — Create collection">
-
-**Request body:**
-
-```json
-{
-  "name": "research_papers",
-  "description": "Academic research papers",
-  "embedding_provider": "openai",
-  "embedding_model": "text-embedding-3-small",
-  "dimension": 1536,
-  "chunk_size": 512,
-  "chunk_overlap": 50,
-  "chunk_strategy": "paragraph",
-  "tenant_field": "tenant_id",
-  "metadata_schema": {
-    "type": "object",
-    "properties": { "tenant_id": { "type": "string" } },
-    "required": ["tenant_id"]
-  },
-  "reranking_enabled": true,
-  "multimodal_enabled": true,
-  "multimodal_enrichment_enabled": false,
-  "default_top_k": 10,
-  "default_min_score": 0.3,
-  "default_search_mode": "hybrid",
-  "metadata": { "team": "research" }
-}
-```
-
-| Field | Type | Required | Default | Constraints |
-|-------|------|----------|---------|-------------|
-| `name` | string | yes | — | 1–128 chars, `[a-zA-Z][a-zA-Z0-9_]*` |
-| `description` | string | no | `""` | — |
-| `embedding_provider` | string | no | Server default | `openai`, `cohere`, `voyage`, `openai_compatible` |
-| `embedding_model` | string | no | Server default | Model name |
-| `embedding_preset_id` | string | no | — | Link to a saved embedding preset; inherits provider, model, dimension, base URL, and key live |
-| `embedding_api_key` | string | no | — | Required when `embedding_preset_id` is not provided; validated against the provider before the collection is created. Use any non-empty value for local OpenAI-compatible gateways without auth. Ignored when a preset is supplied |
-| `embedding_base_url` | string | no | — | Required for `openai_compatible` (Ollama, vLLM, TEI, LiteLLM, Azure, Bedrock) |
-| `dimension` | integer | no | Provider default | Must match the model |
-| `chunk_size` | integer | no | `512` | 64–10,000 |
-| `chunk_overlap` | integer | no | `50` | 0–5,000, must be `< chunk_size` |
-| `chunk_strategy` | string | no | `"paragraph"` | `paragraph` (split on blank lines) or `recursive` (hierarchical) |
-| `tenant_field` | string | no | — | Metadata key used for tenant isolation on uploads, raw vector upserts, queries, chat, document listing, and document reads |
-| `metadata_schema` | object | no | — | JSON Schema validated on every upload / upsert |
-| `default_top_k` | integer | no | `10` | 1–200 |
-| `default_min_score` | float | no | `null` | Minimum similarity score |
-| `default_search_mode` | string | no | `"semantic"` | `semantic`, `keyword`, `hybrid` |
-| `reranking_enabled` | boolean | no | `false` | Re-rank results with Cohere cross-encoder |
-| `reranking_model` | string | no | `"rerank-v3.5"` | Cohere reranking model |
-| `reranking_api_key` | string | no | — | Cohere API key |
-| `multimodal_enabled` | boolean | no | `false` | Store first-class document elements and chunk provenance for future ingestions |
-| `multimodal_enrichment_enabled` | boolean | no | `false` | Queue LLM summaries for images, tables, and equations; requires `multimodal_enabled` |
-| `metadata` | object | no | `{}` | Arbitrary key-value pairs |
-
-**Response** `201`: Full collection object.
-
-**Errors:**
-
-- `400` — Invalid name, chunk config, or invalid dimension
-- `409` — Collection name already exists, or the Turbopuffer namespace already exists with a different vector dimension
-- `502` — Vector store rejected collection provisioning
-
-</Accordion>
-
-<Accordion title="GET /v1/collections/{name} — Get collection">
-
-**Response** `200`: Full collection object. **Errors:** `404`.
-
-</Accordion>
-
-<Accordion title="PUT /v1/collections/{name} — Update collection">
-
-Only the fields below are mutable. Embedding provider / model / dimension, chunk size / overlap, and `tenant_field` are fixed at creation.
+## The collection object
 
 | Field | Type | Notes |
-|-------|------|-------|
-| `description` | string | — |
-| `metadata` | object | Replaces entire metadata object |
-| `metadata_schema` | object | Updates JSON Schema validation |
-| `chunk_strategy` | string | `paragraph` or `recursive` |
-| `embedding_api_key` | string | Validated against the provider before saving; empty values are rejected. Saving a key here switches the collection to a per-collection override and detaches it from any preset |
-| `reranking_enabled` | boolean | — |
-| `reranking_model` | string | — |
-| `reranking_api_key` | string | — |
-| `multimodal_enabled` | boolean | Disabling it also disables enrichment for future ingestions |
-| `multimodal_enrichment_enabled` | boolean | Enabling it also enables `multimodal_enabled` |
-| `default_top_k` | integer | 1–200 |
-| `default_min_score` | float | — |
-| `default_search_mode` | string | `semantic`, `keyword`, `hybrid` |
+| --- | --- | --- |
+| `id` | uuid | |
+| `name` | string | |
+| `description` | string | |
+| `embedding_provider` | string | `openai`, `openai_compatible`, `cohere` or `voyage`. |
+| `embedding_model` | string | |
+| `dimension` | integer | Vector size, 1 to 4096. |
+| `vector_index` | string | `hnsw` when `dimension` is 4000 or less; `exact` above, which scans every row. |
+| `chunk_size`, `chunk_overlap` | integer | Characters. |
+| `chunk_strategy` | string | `paragraph` or `recursive`. |
+| `tenant_field` | string or null | The metadata field that splits the collection by tenant. See [Tenants](/docs/concepts/tenants). |
+| `has_metadata_schema` | boolean | |
+| `document_count` | integer | |
+| `has_api_key` | boolean | The collection has its own embedding key or uses a preset. |
+| `embedding_preset_id` | uuid or null | |
+| `reranking_enabled` | boolean | |
+| `reranking_model` | string | A Cohere rerank model, `rerank-v3.5` by default. |
+| `has_reranking_api_key` | boolean | |
+| `multimodal_enabled` | boolean | Keep tables, pictures and pages as elements. |
+| `multimodal_enrichment_enabled` | boolean | Describe pictures with a vision model. Needs `multimodal_enabled`. |
+| `default_top_k` | integer | 1 to 200. |
+| `default_min_score` | number or null | |
+| `default_search_mode` | string | `semantic`, `keyword` or `hybrid`. |
+| `metadata` | object | Free-form metadata on the collection. |
+| `created_at`, `updated_at` | time | |
 
-**Response** `200`: Updated collection object. **Errors:** `404`, `422` (when `embedding_api_key` is empty or rejected by the provider).
+## List collections
 
-</Accordion>
-
-<Accordion title="DELETE /v1/collections/{name} — Delete collection">
-
-Deletes the collection, every document, every vector, and any remaining staged ingestion file.
-
-**Response** `200`:
-
-```json
-{ "status": "ok", "message": "Collection 'research_papers' deleted" }
+```
+GET /v1/collections
 ```
 
-**Errors:** `404`.
+Scope `collection:read`. Pinned keys get `403`: use [Get a collection](#get-a-collection). Paginated, newest first. `limit` defaults to 100, at most 1000.
 
-</Accordion>
-</Accordions>
+| Parameter | Notes |
+| --- | --- |
+| `name` | Name prefix, case-insensitive. |
 
-## Stats & operations
+```bash
+curl "$BIGRAG_URL/v1/collections?include_total=true" -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
 
-<Accordions type="multiple">
-<Accordion title="GET /v1/collections/{name}/stats — Collection stats">
+```json
+{ "collections": [Collection], "total": 4, "next_cursor": null }
+```
 
-Lightweight endpoint returning document and chunk counts.
+## Create a collection
 
-**Response** `200`:
+```
+POST /v1/collections
+```
+
+Scope `collection:write`. Pinned keys get `403`.
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `name` | string | | Required. |
+| `description` | string | `""` | |
+| `embedding_preset_id` | uuid | | Use a [preset](/docs/api-reference/embedding-presets). |
+| `embedding_provider` | string | preset, then the `embedding_provider` setting | |
+| `embedding_model` | string | preset, then the `embedding_model` setting | |
+| `embedding_api_key` | string | preset, then the `embedding_api_key` setting | |
+| `embedding_base_url` | string | preset, then the `embedding_base_url` setting | Required for `openai_compatible`. |
+| `dimension` | integer | see below | 1 to 4096. |
+| `chunk_size` | integer | `512` | 64 to 10000. |
+| `chunk_overlap` | integer | `50` | 0 to 5000, less than `chunk_size`. |
+| `chunk_strategy` | string | `paragraph` | `paragraph` or `recursive`. |
+| `tenant_field` | string | | At most 64 characters. Set once, at creation. |
+| `metadata_schema` | object | | A JSON Schema subset that document metadata must match. |
+| `metadata` | object | `{}` | |
+| `reranking_enabled` | boolean | `false` | |
+| `reranking_model` | string | `rerank-v3.5` | |
+| `reranking_api_key` | string | | A Cohere key. Without one, a collection that embeds with Cohere reuses its embedding key. With no Cohere key at all, results are returned unreranked. |
+| `multimodal_enabled` | boolean | `false` | |
+| `multimodal_enrichment_enabled` | boolean | `false` | Needs `multimodal_enabled`. |
+| `default_top_k` | integer | `10` | 1 to 200. |
+| `default_min_score` | number | | |
+| `default_search_mode` | string | `semantic` | |
+
+Each embedding field comes from the body first, then the preset, then the instance's runtime settings. The dimension comes from `dimension`, then the preset, then the known size of the model (see [Known models](/docs/api-reference/embedding-presets#known-models)), then the `embedding_dimension` setting. `openai_compatible` needs an explicit dimension. bigRAG embeds a test string before it creates anything.
+
+`metadata_schema` checks `type: object`, `required`, and per property `type` (`string`, `number`, `integer`, `boolean`, `array`, `object`), `enum`, `pattern`, `minLength`, `maxLength`, `minimum` and `maximum`.
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "docs", "embedding_provider": "openai", "embedding_model": "text-embedding-3-small", "embedding_api_key": "sk-...", "default_search_mode": "hybrid"}'
+```
+
+`201` returns the collection and sends the `collection.created` webhook.
+
+| Status | When |
+| --- | --- |
+| `400` | The embedding setup is incomplete: no key, no base URL for `openai_compatible`, an unknown preset. |
+| `409` | The name is taken. |
+| `422` | A field is invalid, or the embedding check failed (with a code such as `INVALID_KEY`, see [Embedding presets](/docs/api-reference/embedding-presets#create-a-preset)). |
+
+## Get a collection
+
+```
+GET /v1/collections/{name}
+```
+
+Scope `collection:read`. A pinned key gets `404` for any collection but its own.
+
+## Update a collection
+
+```
+PUT /v1/collections/{name}
+```
+
+Scope `collection:write`. Pinned keys get `403`. Send only what changes. The name, embedding provider, model, base URL, dimension, chunk size and overlap, and tenant field can't change: create a new collection and re-ingest instead.
+
+| Field | Notes |
+| --- | --- |
+| `description` | |
+| `metadata` | Replaces the metadata. |
+| `embedding_api_key` | Checked before saving. On a collection that uses a preset, it detaches the collection from the preset and keeps the preset's provider and model. `null` removes the collection's own key. |
+| `reranking_enabled`, `reranking_model`, `reranking_api_key` | `reranking_api_key: null` or `""` removes it. |
+| `multimodal_enabled`, `multimodal_enrichment_enabled` | Turning enrichment on turns multimodal on; turning multimodal off turns enrichment off. Applies to documents ingested afterwards. |
+| `default_top_k`, `default_min_score`, `default_search_mode` | |
+| `chunk_strategy` | Applies to documents ingested afterwards. |
+| `metadata_schema` | Applies to documents added afterwards. |
+
+`200` returns the collection and sends `collection.updated` with the changed `fields`.
+
+## Delete a collection
+
+```
+DELETE /v1/collections/{name}
+```
+
+Scope `collection:delete`. Pinned keys get `403`. Drops the chunk table, deletes every document and staged file, and sends `collection.deleted`. Workers busy with its documents drop them.
+
+```json
+{ "status": "ok", "message": "Collection 'docs' deleted." }
+```
+
+## Truncate a collection
+
+```
+POST /v1/collections/{name}/truncate
+```
+
+Scope `collection:delete`. Deletes every document and chunk but keeps the collection and its settings. Sends `collection.truncated`.
+
+```json
+{ "status": "ok", "message": "Collection 'docs' truncated." }
+```
+
+## Stats
+
+```
+GET /v1/collections/{name}/stats
+```
+
+Scope `collection:read`.
 
 ```json
 {
-  "collection": "research_papers",
-  "document_count": 15,
-  "total_chunks": 482,
-  "total_tokens": 125000,
-  "total_size_bytes": 52428800,
-  "status_counts": { "ready": 12, "pending": 2, "processing": 1, "failed": 0 }
+  "collection": "docs",
+  "document_count": 120,
+  "total_chunks": 9800,
+  "total_tokens": 2300000,
+  "total_size_bytes": 51000000,
+  "status_counts": { "ready": 118, "pending": 1, "processing": 0, "failed": 1 },
+  "vectors": { "rows": 9800, "table_bytes": 61000000, "index": "hnsw" }
 }
 ```
 
-</Accordion>
+`vectors` reads the chunk table: its row count, size on disk with indexes, and index kind. Raw vectors added with [vector upsert](/docs/api-reference/vectors) count in `rows` but not in `total_chunks`.
 
-<Accordion title="POST /v1/collections/{name}/truncate — Truncate collection">
+## Analytics
 
-Deletes every document, vector, and remaining staged ingestion file in the collection but keeps the collection configuration.
-
-**Response** `200`:
-
-```json
-{ "status": "ok", "message": "Collection 'research_papers' truncated" }
+```
+GET /v1/collections/{name}/analytics
 ```
 
-**Errors:** `404`.
+Scope `collection:read`. From the query log of this collection.
 
-</Accordion>
+```json
+{
+  "collection": "docs",
+  "period_24h": { "query_count": 120, "avg_latency_ms": 75.2, "avg_score": 0.6123, "avg_result_count": 8.4 },
+  "period_7d": { "query_count": 900, "avg_latency_ms": 79.5, "avg_score": 0.6011, "avg_result_count": 8.1 },
+  "period_30d": { "query_count": 3100, "avg_latency_ms": 80.0, "avg_score": 0.5987, "avg_result_count": 8.0 },
+  "top_queries": [{ "query": "refund policy", "count": 42 }]
+}
+```
 
-</Accordions>
+`top_queries` lists the 10 most frequent queries of the last 7 days.

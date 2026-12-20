@@ -1,0 +1,111 @@
+---
+title: Errors and conventions
+description: The error body, every error code, request IDs, idempotency keys, pagination and request limits shared by every route.
+---
+
+## Requests
+
+- Bodies are JSON (`Content-Type: application/json`) unless a route takes a file upload, which is `multipart/form-data`.
+- A JSON body is at most 1 MiB unless the route says otherwise. A larger one answers `413`.
+- Field names are `snake_case`. Unknown fields are ignored. A body that isn't valid JSON, or holds a `\u0000`, answers `400`.
+- Times are RFC 3339 in UTC. IDs are UUIDs, except chunk and vector IDs, which are strings.
+
+## Errors
+
+Every error answers with a JSON body:
+
+```json
+{ "error": "No such collection.", "code": "optional_code" }
+```
+
+`error` is a full sentence you can show to a person. `code` is there when a client may want to act on the error. Validation errors answer `422` with the problems per field:
+
+```json
+{
+  "error": "Some fields need attention.",
+  "errors": {
+    "name": ["can't be blank"],
+    "dimension": ["must be a whole number from 64 to 4096"]
+  }
+}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `400` | The request can't be read, or it asks for something that doesn't make sense, such as a collection without embeddings. |
+| `401` | Not signed in, or the key is unknown, inactive or expired. |
+| `403` | Signed in but not allowed: missing scope, admin or session only, pinned key, wrong `Host`, or a failed `Origin` check. |
+| `404` | No such resource. A pinned key gets `404` for every collection but its own. |
+| `405` | The path exists but not with that method. |
+| `409` | A conflict: a name already taken, a state that doesn't allow the change, or an idempotency conflict. |
+| `413` | The body or file is too large. |
+| `422` | Validation failed. See `errors`. |
+| `429` | Too many failed sign-ins, or bigRAG is busy. See `Retry-After`. |
+| `500` | Something went wrong. The server logs it with the request ID. |
+| `502` | An upstream provider (embedding, rerank or chat) failed. Code `upstream_error`. |
+| `503` | Not ready, the ingestion queue is full, or the database is busy. See `Retry-After`. |
+
+### Codes
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `unauthorized` | `401` | Sign in first, or send a valid API key. |
+| `csrf` | `403` | A signed-in change without an `Origin` header, or from an origin that is neither `BIGRAG_URL` nor in `cors_origins`. |
+| `missing_scope` | `403` | The API key lacks the scope the route needs. The message names it. |
+| `too_many_attempts` | `429` | Too many failed sign-ins or setup codes. Wait for `Retry-After`. |
+| `queue_full` | `503` | The ingestion queue holds `queue_max_depth` pending documents. Retry after 30 seconds. |
+| `upstream_error` | `502` | The embedding, rerank or chat provider refused, timed out or couldn't be reached. The message says which, with secrets removed. |
+| `idempotency_in_flight` | `409` | A request with this `Idempotency-Key` is still running. Retry after 60 seconds. |
+| `idempotency_mismatch` | `409` | This `Idempotency-Key` was used with a different body. |
+| `idempotency_one_time` | `409` | This `Idempotency-Key` created a secret that can't be shown again. Use a new key. |
+
+## Request IDs
+
+Every response carries `X-Request-ID`. Send your own (up to 128 printable characters) to tie client and server logs together, or bigRAG makes one. Server errors are logged with it.
+
+## Retry-After
+
+`429` and `503` answers carry `Retry-After` in seconds. Browsers on an allowed CORS origin can read `X-Request-ID` and `Retry-After`.
+
+## Idempotency keys
+
+Send `Idempotency-Key: <unique string>` on a `POST`, `PUT`, `PATCH` or `DELETE` under `/v1` to make a retry safe. Both SDKs send a fresh UUID on every mutating call.
+
+- The key is scoped to the caller (API key, session or client address), the method and the path.
+- A `2xx` answer is kept for 24 hours. Repeating the request with the same body replays it, with `Idempotency-Key-Replayed: true`.
+- A non-`2xx` answer isn't kept: the next try runs again.
+- The same key with a different body answers `409` `idempotency_mismatch`.
+- While the first request still runs, a repeat answers `409` `idempotency_in_flight`.
+- Answers that hold a secret (creating or rotating API keys and MCP servers, creating webhooks) aren't stored. Repeating one answers `409` `idempotency_one_time`.
+- Keys are ignored on `/v1/auth/*`, on multipart uploads, on bodies over 64 KiB, and when longer than 255 characters. Streaming chat answers aren't replayed.
+
+## Pagination
+
+List routes take these query parameters:
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `limit` | Per route | At least 1; the maximum is per route. |
+| `offset` | `0` | 0 to 10000. |
+| `cursor` | | The `next_cursor` of the previous page. Faster than `offset` for deep pages. |
+| `include_total` | `false` | Count all matching rows into `total`. |
+
+Answers hold the items under a route-specific name, plus:
+
+```json
+{ "documents": [], "total": null, "next_cursor": "eyJjcmVhdGVkX2F0Ijoi…" }
+```
+
+`next_cursor` is `null` on the last page. `total` is `null` unless you asked for it. A malformed cursor answers `400`.
+
+## CORS
+
+Browsers on other origins can call the API when the origin is listed in the `cors_origins` [runtime setting](/docs/api-reference/instance-settings). Listed origins may send credentials. `*` allows any origin without credentials.
+
+## Live updates
+
+```
+GET /live
+```
+
+A WebSocket for signed-in browser sessions. API keys can't use it. The admin UI subscribes to topics and refetches when one changes: `collections`, `collection:<id>`, `document:<id>`, `settings`, `webhooks`, `connectors`, `users` and `keys`. A message says only that a topic changed, never what. It is not a public API.

@@ -1,157 +1,176 @@
 ---
 title: Webhooks
-description: API endpoints for managing webhook registrations.
+description: Send signed HTTP callbacks when collections change or connector syncs run, and inspect or replay deliveries.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+All webhook routes need an admin session. API keys get `403`. See [Webhooks](/docs/concepts/webhooks) for how to verify and handle them.
 
-Base path: `/v1/admin/webhooks`
+## Events
 
-Session-only admin endpoints. API-key bearer tokens are rejected.
+| Event | When | `data` |
+| --- | --- | --- |
+| `collection.created` | A collection is made. | `collection_id`, `name`, `provider`, `model`, `dimension` |
+| `collection.updated` | A collection's settings change. | `collection_id`, `name`, `fields` |
+| `collection.deleted` | A collection is deleted. | `collection_id`, `name` |
+| `collection.truncated` | A collection is emptied. | `collection_id`, `name` |
+| `connector.sync.started` | A connector sync starts. | `provider`, `source_id`, `job_id`, `trigger`, `collection`, `status` |
+| `connector.sync.completed` | A sync finishes. | The above plus `error_message` and `counts`. |
+| `connector.sync.failed` | A sync fails. | The above plus `error_message` and `counts`. |
 
-## Management
+There are no document events. Use [live updates](/docs/api-reference/errors#live-updates) or poll [batch status](/docs/api-reference/documents#batch-status-and-get) to follow ingestion.
 
-<Accordions type="multiple">
-<Accordion title="POST /v1/admin/webhooks — Register webhook">
+## Delivery
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `url` | string | yes | Delivery URL. HTTPS is required unless `allow_local_webhooks` is enabled and the URL is loopback HTTP |
-| `events` | string[] | yes | Event types to subscribe to. Supported families are `collection.*` and `connector.sync.*` data-operation events |
-| `collections` | string[] | no | Filter by collection names (`null` = all) |
+Each delivery is a `POST` with a JSON body:
 
-**Response** `201`: Webhook object with `secret` field (shown once only). The secret is Fernet-encrypted at rest — see [Encryption at rest](/docs/deployment/encryption).
+```json
+{
+  "event": "collection.created",
+  "timestamp": "2026-12-20T10:00:00.000000+00:00",
+  "collection": "docs",
+  "data": { "collection_id": "0193…", "name": "docs", "provider": "openai", "model": "text-embedding-3-small", "dimension": 1536 }
+}
+```
+
+Headers:
+
+| Header | Value |
+| --- | --- |
+| `X-BigRAG-Signature` | `sha256=` and the hex HMAC-SHA256 of `{timestamp}.{body}`, keyed with the webhook secret. |
+| `X-BigRAG-Timestamp` | Unix seconds. |
+| `X-BigRAG-Event` | The event name. |
+| `X-BigRAG-Delivery` | The delivery ID. The same across retries, so use it to drop duplicates. |
+| `User-Agent` | `bigrag-webhooks/1.0` |
+
+Any `2xx` answer counts as delivered. Redirects aren't followed. Each attempt times out after `webhook_delivery_timeout` seconds (10). Failed deliveries are retried after the delays in `webhook_retry_delays` (10, 30 and 90 seconds by default, each ±25%), so four attempts in all. A URL that resolves to a private network fails at once without retries. Delivery records are kept for `webhook_delivery_retention_days` (90).
+
+## Webhook object
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `url` | string | |
+| `events` | string[] | |
+| `collections` | string[] or null | `null` means every collection. |
+| `active` | boolean | |
+| `created_by` | uuid or null | |
+| `created_at`, `updated_at` | timestamp | |
+
+## Create a webhook
+
+```
+POST /v1/admin/webhooks
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `url` | string | Required. Up to 2048 characters. Must be `https`, or `http` when `allow_local_webhooks` is on. |
+| `events` | string[] | Required. At least one event from the table. |
+| `collections` | string[] | Optional. Collection names, each up to 120 characters. Empty or missing means every collection. Names aren't checked against existing collections. |
 
 ```bash
-curl -X POST http://localhost:4000/v1/admin/webhooks \
-  -b cookies.txt \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://example.com/webhook",
-    "events": ["collection.truncated", "connector.sync.failed"]
-  }'
+curl -X POST "$BIGRAG_URL/v1/admin/webhooks" \
+  -b cookies.txt -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"url": "https://hooks.example.com/bigrag", "events": ["collection.created", "connector.sync.failed"]}'
 ```
 
-Supported event types: `collection.created`, `collection.updated`, `collection.deleted`, `collection.truncated`, `connector.sync.started`, `connector.sync.completed`, `connector.sync.failed`.
+Answers `201` with the webhook and its `secret` (`whsec_…`). The secret is shown only here, so store it. There is no way to read or rotate it later: delete the webhook and make a new one.
 
-</Accordion>
+| Status | When |
+| --- | --- |
+| `400` | The URL resolves to a blocked address, or you already have `webhook_max_count` (50) webhooks. |
+| `422` | A field is invalid. |
 
-<Accordion title="GET /v1/admin/webhooks — List webhooks">
+## List webhooks
 
 ```
-GET /v1/admin/webhooks?limit=50&offset=0
+GET /v1/admin/webhooks
 ```
 
-**Response** `200`:
+`limit` defaults to 50 (max 100), newest first. Takes `offset`, `cursor` and `include_total`.
 
 ```json
-{
-  "webhooks": [],
-  "total": 0
-}
+{ "webhooks": [Webhook], "total": null, "next_cursor": null }
 ```
 
-`total` is the total number of configured webhooks before pagination.
-
-</Accordion>
-
-<Accordion title="GET /v1/admin/webhooks/{id} — Get webhook">
-
-Returns the full webhook object.
-
-</Accordion>
-
-<Accordion title="PUT /v1/admin/webhooks/{id} — Update webhook">
-
-Updatable fields: `url`, `events`, `collections`, `active`.
-
-</Accordion>
-
-<Accordion title="DELETE /v1/admin/webhooks/{id} — Delete webhook">
-
-Deletes the webhook registration.
-
-</Accordion>
-</Accordions>
-
-## Deliveries
-
-<Accordions type="multiple">
-<Accordion title="GET /v1/admin/webhooks/{id}/deliveries — List deliveries">
+## Get a webhook
 
 ```
-GET /v1/admin/webhooks/{id}/deliveries?limit=50&offset=0
+GET /v1/admin/webhooks/{id}
 ```
 
-Returns delivery history for a webhook, useful for debugging.
+Returns the webhook, or `404`.
 
-</Accordion>
+## Update a webhook
 
-<Accordion title="POST /v1/admin/webhooks/{id}/test — Test webhook">
+```
+PUT /v1/admin/webhooks/{id}
+```
 
-Sends a `webhook.test` event to verify the endpoint is reachable.
+Send only the fields to change: `url`, `events`, `collections`, `active`. `"collections": []` means every collection. Returns the webhook. Same errors as create, plus `404`.
 
-</Accordion>
+```bash
+curl -X PUT "$BIGRAG_URL/v1/admin/webhooks/0193…" \
+  -b cookies.txt -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"active": false}'
+```
 
-<Accordion title="POST /v1/admin/webhooks/{id}/deliveries/{delivery_id}/replay — Replay delivery">
+## Delete a webhook
 
-Re-sends the original stored delivery payload to the webhook URL and records the replay attempt in the audit log. Use this after fixing a subscriber outage or endpoint bug.
+```
+DELETE /v1/admin/webhooks/{id}
+```
 
-**Response** `200`:
+Deletes the webhook and its delivery history.
 
 ```json
-{
-  "status": "delivered",
-  "status_code": 200,
-  "error": null
-}
+{ "status": "ok", "message": "Webhook deleted." }
 ```
 
-</Accordion>
-</Accordions>
+## List deliveries
 
-## Payload format
+```
+GET /v1/admin/webhooks/{id}/deliveries
+```
 
-Webhook events use a common envelope:
+`limit` defaults to 50 (max 100), newest first. Takes `offset`, `cursor` and `include_total`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id`, `webhook_id` | uuid | |
+| `event` | string | |
+| `payload` | object | The body that is sent. |
+| `status` | string | `pending`, `delivered` or `failed`. |
+| `attempts` | integer | |
+| `last_status_code` | integer or null | |
+| `last_error` | string or null | |
+| `created_at` | timestamp | |
+| `completed_at` | timestamp or null | |
 
 ```json
-{
-  "event": "connector.sync.completed",
-  "timestamp": "2026-05-22T00:00:00Z",
-  "collection": "docs",
-  "data": {
-    "provider": "s3",
-    "source_id": "source-id",
-    "job_id": "job-id",
-    "status": "complete",
-    "counts": {
-      "found": 12,
-      "created": 2,
-      "updated": 1,
-      "skipped": 9,
-      "deleted": 0,
-      "failed": 0
-    }
-  }
-}
+{ "deliveries": [WebhookDelivery], "total": null, "next_cursor": null }
 ```
 
-<Callout type="info">
-Admin-plane events (`user.create`, `api_key.*`, `webhook.*`, settings changes) remain in the [audit log](/docs/api-reference/audit). Per-query success webhooks are intentionally not emitted; use access logs and analytics for high-RPS query monitoring.
-</Callout>
-
-## Headers & retry
-
-Each delivery includes these headers:
+## Send a test
 
 ```
-X-BigRAG-Signature: sha256=<hex digest>
-X-BigRAG-Timestamp: <unix timestamp>
-X-BigRAG-Event: connector.sync.completed
-X-BigRAG-Delivery: <delivery-uuid>
+POST /v1/admin/webhooks/{id}/test
 ```
 
-The signature is `HMAC-SHA256(secret, "{timestamp}.{raw_body}")`, where `timestamp` is the exact `X-BigRAG-Timestamp` value and `raw_body` is the delivered JSON body bytes decoded as UTF-8.
+Sends a signed `webhook.test` event with `{event, timestamp}` right away and reports the result. It isn't recorded as a delivery.
 
-Failed deliveries remain in the delivery outbox as `pending` with `next_retry_at` set for the next attempt. The dispatcher claims due rows, updates `attempts`, and marks the delivery `delivered` or `failed` once the retry budget is exhausted.
+```json
+{ "status": "delivered", "status_code": 200, "error": null }
+```
+
+On failure, `status` is `failed` with the status code or an error such as `Connection failed`.
+
+## Replay a delivery
+
+```
+POST /v1/admin/webhooks/{id}/deliveries/{delivery_id}/replay
+```
+
+Sends the stored payload again, once, with a fresh `timestamp` and the original delivery ID. Returns a result like the test. The stored delivery isn't changed. A delivery for an event that is no longer supported answers `400`.
+
+Creating, updating, deleting, testing and replaying are written to the [audit log](/docs/api-reference/audit).

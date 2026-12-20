@@ -1,91 +1,174 @@
 ---
 title: Connectors
-description: S3-compatible source configuration, prefix mirroring, and resync APIs.
+description: Sync files from S3 or an S3-compatible bucket, such as Cloudflare R2, into a collection on a schedule.
 ---
 
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+A connector source points a collection at a bucket and prefix. Each sync lists the objects, downloads new and changed files, queues them for ingestion, and removes documents whose objects are gone. See [Connectors](/docs/concepts/connectors).
 
-Connectors import remote files into the normal bigRAG document pipeline. The S3 connector mirrors bucket prefixes into collections and uses the same document conversion, chunking, embedding, indexing, progress, and cleanup surfaces as direct uploads.
+All connector routes need an admin session. API keys get `403`. The only provider is `s3`, which also covers R2, MinIO and other S3-compatible stores through `endpoint_url`. Any other `{provider}` answers `404`.
 
-The first provider is S3-compatible object storage. Use the `s3` route slug for AWS S3, Cloudflare R2, MinIO, and compatible services.
+## Source object
 
-<Accordions type="multiple">
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `provider` | string | `s3` |
+| `collection_name` | string | |
+| `bucket`, `prefix`, `region` | string | |
+| `endpoint_url` | string or null | |
+| `force_path_style` | boolean | |
+| `has_credentials` | boolean | Credentials are encrypted and never returned. |
+| `root_id` | string | `bucket/prefix`, or the bucket alone. |
+| `root_name` | string | `s3://` plus `root_id`. |
+| `source_type` | string | `prefix` |
+| `status` | string | `idle`, `syncing` or `error`. |
+| `schedule_enabled` | boolean | |
+| `sync_interval_hours` | integer | |
+| `last_sync_at`, `next_sync_at` | timestamp or null | |
+| `last_error` | string or null | |
+| `metadata` | object | The metadata you set. |
+| `created_at`, `updated_at` | timestamp | |
 
-<Accordion title="Sources — create, update, delete">
-
-These endpoints require an admin session.
+## List sources
 
 ```
-GET /v1/connectors/s3/sources?collection=docs
-POST /v1/connectors/s3/sources
-PATCH /v1/connectors/s3/sources/{source_id}
-DELETE /v1/connectors/s3/sources/{source_id}
+GET /v1/connectors/{provider}/sources
 ```
 
-Create a bucket-prefix source:
+Optional `collection` filter, up to 120 characters. Newest first.
+
+```bash
+curl -b cookies.txt "$BIGRAG_URL/v1/connectors/s3/sources?collection=docs"
+```
 
 ```json
-{
-  "collection_name": "docs",
-  "bucket": "company-knowledge",
-  "prefix": "policies/",
-  "region": "us-east-1",
-  "endpoint_url": null,
-  "force_path_style": false,
-  "access_key_id": "AKIA...",
-  "secret_access_key": "...",
-  "session_token": null,
-  "schedule_enabled": true,
-  "sync_interval_hours": 24,
-  "metadata": { "team": "ops" }
-}
+{ "sources": [ConnectorSource], "total": 1 }
 ```
 
-bigRAG validates the credentials by listing the configured prefix before saving the source. Failed validation returns a public-safe S3 reachability or timeout message. Responses include bucket, prefix, region, endpoint URL, path-style setting, schedule state, sync state, timestamps, and `has_credentials`; secret values are never returned.
-
-`region` is the S3 signing region, not a storage-location selector. Cloudflare R2 endpoints (`*.r2.cloudflarestorage.com`) are normalized to `auto`; jurisdiction-specific R2 data locations belong in the endpoint URL.
-
-`PATCH` can update bucket, prefix, region, endpoint URL, path-style mode, schedule settings, metadata, and credentials. `access_key_id` and `secret_access_key` must be sent together when rotating credentials.
-
-</Accordion>
-
-<Accordion title="Sync jobs — manual and scheduled prefix mirroring">
+## Create a source
 
 ```
-POST /v1/connectors/s3/sources/{source_id}/sync
-GET /v1/connectors/s3/sync-jobs?collection=docs&source_id=...
+POST /v1/connectors/{provider}/sources
 ```
 
-New sources start an initial sync. Sources default to daily scheduled sync unless `schedule_enabled` is false. Manual and scheduled syncs mirror the prefix:
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `collection_name` | string | | Required. 1 to 120 characters. Must exist. |
+| `bucket` | string | | Required. 1 to 255 characters. |
+| `prefix` | string | `""` | Up to 1024 characters. |
+| `region` | string | | Up to 100 characters. Defaults to `us-east-1`. Always `auto` for R2 endpoints. |
+| `endpoint_url` | string | | Up to 500 characters. For S3-compatible stores. |
+| `force_path_style` | boolean | `false` | |
+| `access_key_id` | string | | Required. Up to 500 characters. |
+| `secret_access_key` | string | | Required. Up to 5000 characters. |
+| `session_token` | string | | Up to 5000 characters. |
+| `schedule_enabled` | boolean | `true` | |
+| `sync_interval_hours` | integer | 24 | 1 to 720. |
+| `metadata` | object | | Stored on the source. On a collection split by tenant, `metadata.<tenant_field>` sets the tenant for every synced document. |
 
-- new supported objects create documents
-- changed objects replace existing documents and queue re-ingestion
-- missing remote objects delete the document, vectors, staged file, and connector manifest row
-- failed listings fail the job without deleting existing documents
+```bash
+curl -b cookies.txt -X POST "$BIGRAG_URL/v1/connectors/s3/sources" \
+  -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{
+    "collection_name": "docs",
+    "bucket": "company-docs",
+    "prefix": "handbook/",
+    "endpoint_url": "https://ACCOUNT_ID.r2.cloudflarestorage.com",
+    "access_key_id": "…",
+    "secret_access_key": "…"
+  }'
+```
 
-Sync jobs can be filtered by `collection`, `source_id`, and `limit`. Running jobs include `details.progress`:
+bigRAG checks the bucket with the credentials before saving. On success it answers `201` with the source and starts the first sync. Creating a source for a collection, bucket and prefix that already has one updates that source.
+
+| Status | When |
+| --- | --- |
+| `400` | No such collection, or the bucket can't be reached, refuses the credentials, or doesn't answer in time. |
+| `404` | Unknown provider. |
+| `422` | A field is invalid. |
+
+## Update a source
+
+```
+PATCH /v1/connectors/{provider}/sources/{id}
+```
+
+Send only the fields to change: `bucket`, `prefix`, `region`, `endpoint_url`, `force_path_style`, `access_key_id`, `secret_access_key`, `session_token`, `schedule_enabled`, `sync_interval_hours`, `metadata`. The collection can't change.
+
+- Send `access_key_id` and `secret_access_key` together. Rotating them clears `session_token` unless you send a new one.
+- `"endpoint_url": null` and `"session_token": null` clear them.
+- `metadata` replaces the stored object. It doesn't change the source's tenant.
+
+The bucket is checked again before saving. Returns the source. Same errors as create, plus `404` for an unknown source.
+
+## Delete a source
+
+```
+DELETE /v1/connectors/{provider}/sources/{id}
+```
+
+Deletes the source and every document it created, with their chunks and stored files. Its sync jobs stop appearing in the job list.
 
 ```json
-{
-  "phase": "syncing",
-  "message": "Syncing Contract.pdf",
-  "current_item_name": "Contract.pdf",
-  "current_item_id": "s3://company-knowledge/policies/Contract.pdf",
-  "progress_percent": 50,
-  "processed_items": 1,
-  "total_items": 2,
-  "counts": {
-    "created": 1,
-    "updated": 0,
-    "skipped": 0,
-    "deleted": 0,
-    "failed": 0
-  }
-}
+{ "status": "ok", "message": "S3 / R2 source removed." }
 ```
 
-Terminal `complete` jobs mean S3 objects were listed, changed files were staged for ingestion, remote deletions were applied, and changed documents were queued for the normal ingestion pipeline.
+## Sync now
 
-</Accordion>
+```
+POST /v1/connectors/{provider}/sources/{id}/sync
+```
 
-</Accordions>
+Starts a manual sync and returns the new sync job. A source that is already syncing answers `400`.
+
+```bash
+curl -b cookies.txt -X POST "$BIGRAG_URL/v1/connectors/s3/sources/0193…/sync" -H "Origin: $BIGRAG_URL"
+```
+
+## How a sync works
+
+- Objects with unsupported extensions and folder markers are ignored. Supported types are those for [uploads](/docs/api-reference/documents#supported-files).
+- Objects whose ETag or content hash hasn't changed are skipped.
+- New objects become documents. Changed objects replace their document.
+- Files over `max_upload_size_mb` or with invalid content fail and are counted in `total_failed`.
+- Documents get `source: "s3"`, `connector: "s3"` and an `s3` object with `bucket`, `prefix`, `key`, `etag`, `size` and `modified_time` in their metadata, plus the tenant when the source has one.
+- Documents whose objects are gone are deleted, unless more than `connector_max_delete_percent` (50) of at least 10 tracked files would go. Then the sync fails, so an emptied or misconfigured bucket doesn't wipe the collection.
+- When the ingestion queue is full, the sync waits and tries again.
+- With `schedule_enabled`, a sync runs every `sync_interval_hours`. A sync that stops reporting for 30 minutes is marked failed.
+
+Syncs send `connector.sync.started`, `connector.sync.completed` and `connector.sync.failed` [webhooks](/docs/api-reference/webhooks).
+
+## Sync jobs
+
+```
+GET /v1/connectors/{provider}/sync-jobs
+```
+
+| Query | Default | Notes |
+| --- | --- | --- |
+| `collection` | | Up to 120 characters. |
+| `source_id` | | A source UUID. An invalid one answers `400`. |
+| `limit` | 20 | 1 to 100. |
+
+Newest first.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `provider` | string | |
+| `source_id` | uuid or null | |
+| `trigger` | string | `initial`, `manual` or `scheduled`. |
+| `status` | string | `pending`, `running`, `complete` or `failed`. |
+| `total_found`, `total_created`, `total_updated`, `total_skipped`, `total_deleted`, `total_failed` | integer | |
+| `error_message` | string or null | |
+| `details` | object | Progress: phase, message and counts. |
+| `started_at`, `completed_at` | timestamp or null | |
+| `created_at`, `updated_at` | timestamp | |
+
+```json
+{ "jobs": [ConnectorSyncJob], "total": 12 }
+```
+
+`total` counts every matching job, not just this page.
+
+Creating, updating, deleting and syncing sources are written to the [audit log](/docs/api-reference/audit) as `connector.s3_source.create`, `.update`, `.delete` and `.sync`.

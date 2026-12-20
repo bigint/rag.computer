@@ -1,189 +1,166 @@
 ---
-title: Query & Search
-description: Turbopuffer-backed API endpoints for semantic, keyword, and hybrid search.
+title: Query
+description: Semantic, keyword and hybrid search over one collection, several collections, or a batch of queries, with metadata filters.
 ---
 
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+All query routes need scope `query:read`. See [Search](/docs/concepts/search) for how the modes rank results.
 
-All endpoints require [authentication](/docs/api-reference/authentication) — a session cookie or an API key with `query:read`. Queries run against Turbopuffer namespaces using semantic vectors, BM25 keyword search, or hybrid fusion depending on `search_mode`.
+## Query a collection
 
-## Search
-
-<Accordions type="multiple">
-<Accordion title="POST /v1/collections/{collection_name}/query — Single collection query">
-
-Run a search against one collection's Turbopuffer namespace. Semantic and hybrid modes embed the query with the collection's configured embedding model; keyword mode skips embedding.
-
-**Request body:**
-
-```json
-{
-  "query": "What are the main findings about climate change?",
-  "top_k": 10,
-  "filters": { "author": "Smith", "year": { "$gte": 2024 } },
-  "min_score": 0.5,
-  "search_mode": "hybrid",
-  "rerank": true,
-  "skip_cache": true,
-  "multimodal": true
-}
+```
+POST /v1/collections/{name}/query
 ```
 
-| Field | Type | Required | Default | Constraints |
-|-------|------|----------|---------|-------------|
-| `query` | string | yes | — | Natural language or keyword query |
-| `top_k` | integer | no | Collection default | 1–200 |
-| `filters` | object | no | — | Metadata filters — see [operators](/docs/concepts/search#filters) |
-| `min_score` | float | no | Collection default | Drop results below this score |
-| `search_mode` | string | no | Collection default | `semantic`, `keyword`, or `hybrid` |
-| `rerank` | boolean | no | Collection setting | Force Cohere reranking on/off for this query |
-| `skip_cache` | boolean | no | `false` | Bypass Redis query-result and query-embedding caches for this request |
-| `multimodal` | boolean | no | `false` | Request multimodal provenance when the collection has stored elements |
+A pinned key gets `404` for any other collection.
 
-**Response** `200`:
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `query` | string | | Required. Up to 16,000 characters. |
+| `top_k` | integer | the collection's `default_top_k` | 1 to 200. |
+| `search_mode` | string | the collection's `default_search_mode` | `semantic`, `keyword` or `hybrid`. |
+| `min_score` | number | the collection's `default_min_score` | Drop results scoring below it. |
+| `filters` | object | | See [Filters](#filters). |
+| `rerank` | boolean | the collection's `reranking_enabled` | Rerank with Cohere. |
+| `multimodal` | boolean | `false` | Return the elements behind each chunk, on multimodal collections. |
+| `skip_cache` | boolean | `false` | Embed the query again instead of reading the query embedding cache. |
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections/docs/query" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query": "What is the refund window?", "search_mode": "hybrid", "top_k": 5, "filters": {"category": "policy"}}'
+```
 
 ```json
 {
   "results": [
     {
-      "id": "doc-abc-123#3",
-      "text": "The study found significant increases in global temperatures...",
-      "score": 0.892,
-      "document_id": "660e8400-e29b-41d4-a716-446655440000",
-      "document_filename": "paper.pdf",
-      "chunk_index": 3,
-      "page_no": 5,
-      "char_start": 1820,
-      "char_end": 2310,
-      "multimodal_elements": [
-        {
-          "document_id": "660e8400-e29b-41d4-a716-446655440000",
-          "element_index": 4,
-          "kind": "table",
-          "text": "| Metric | Value |",
-          "summary": null,
-          "caption": null,
-          "asset_path": null,
-          "page_no": 5,
-          "bbox": null,
-          "metadata": { "source": "docling" }
-        }
-      ],
-      "metadata": { "author": "Smith" }
+      "id": "0193…_4",
+      "text": "Refunds are accepted within 30 days…",
+      "score": 0.8231,
+      "document_id": "0193…",
+      "document_filename": "policy.pdf",
+      "chunk_index": 4,
+      "page_no": 2,
+      "char_start": 1840,
+      "char_end": 2351,
+      "multimodal_elements": [],
+      "metadata": { "category": "policy" }
     }
   ],
-  "query": "What are the main findings about climate change?",
-  "collection": "research_papers",
+  "query": "What is the refund window?",
+  "collection": "docs",
   "total": 1,
-  "timings": {
-    "embed_ms": 18.2,
-    "search_ms": 12.4,
-    "rerank_ms": 31.5,
-    "cache_ms": 0,
-    "total_ms": 62.8,
-    "cache_hit": false
-  }
+  "timings": { "embed_ms": 41.2, "search_ms": 6.8, "rerank_ms": 0, "cache_ms": 0, "total_ms": 49.5, "cache_hit": false }
 }
 ```
 
-**Response fields:**
+### Results
 
 | Field | Type | Notes |
-|-------|------|-------|
-| `results[]` | array | Hits ordered by final score |
-| `results[].id` | string | Chunk ID (`{document_id}#{chunk_index}`) |
-| `results[].text` | string | Chunk text |
-| `results[].score` | float | Similarity / fused score (0–1) |
-| `results[].document_id` | string | Source document UUID |
-| `results[].document_filename` | string? | Source filename resolved from the document table when available |
-| `results[].chunk_index` | integer | Position within the source document |
-| `results[].page_no` | integer? | Source page number when Docling surfaced one (PDF, DOCX, PPTX). `null` for plain-text formats. |
-| `results[].char_start` | integer? | Inclusive character offset of the chunk inside the source document. |
-| `results[].char_end` | integer? | Exclusive character offset of the chunk inside the source document. |
-| `results[].multimodal_elements` | array | Overlapping element refs for multimodal collections, including kind, text/summary, caption, page, and bbox. `asset_path` is retained in the schema for compatibility but is `null` for new ingestions |
-| `results[].metadata` | object | Chunk + document metadata merged |
-| `timings` | object | Per-stage latency in milliseconds, plus `cache_hit` for reused query-result cache entries |
+| --- | --- | --- |
+| `id` | string | `<document_id>_<chunk_index>` for ingested chunks, or the ID given to a raw vector. |
+| `text` | string | |
+| `score` | number | Higher is better. See below. |
+| `document_id`, `document_filename` | uuid, string or null | `null` for raw vectors. |
+| `chunk_index` | integer | |
+| `page_no`, `char_start`, `char_end` | integer or null | Where the chunk came from, when known. |
+| `multimodal_elements` | array | With `multimodal: true`: `{id, kind, page_no, text, summary, asset_url}` per element. |
+| `metadata` | object | The document's metadata merged with the chunk's own fields. |
+| `collection` | string | Only on multi-collection results. |
 
-**Errors:** `404` — collection not found.
+Scores by mode:
 
-</Accordion>
+- **semantic**: cosine similarity, from -1 to 1.
+- **keyword**: the share of query terms found in the chunk, from 0 to 1. Candidates come from Postgres full-text search.
+- **hybrid**: reciprocal rank fusion of both (k = 60), scaled so a chunk ranked first by both scores 1.
+- With **rerank**, the Cohere relevance score, from 0 to 1. If reranking fails or no Cohere key is set, the order before reranking is kept.
 
-<Accordion title="POST /v1/query — Multi-collection query">
+`min_score` is applied after ranking and reranking, so pick it for the mode you use.
 
-Search across multiple collections and merge the results by score.
+### Errors
+
+| Status | When |
+| --- | --- |
+| `400` | The filter is invalid, the collection has no embedding model, or it is split by tenant and the key has no tenant. |
+| `404` | No such collection, or the key is pinned to another. |
+| `422` | A field is invalid, or `query` is empty. |
+| `502` | The embedding provider failed (code `upstream_error`). |
+
+## Filters
+
+`filters` match chunk metadata, which holds the document's metadata merged with the chunk's fields. Every condition must match.
 
 ```json
 {
-  "query": "machine learning",
-  "collections": ["docs", "papers"],
-  "top_k": 20,
-  "search_mode": "hybrid",
-  "rerank": true,
-  "skip_cache": true
+  "category": "policy",
+  "year": { "$gte": 2023, "$lt": 2026 },
+  "region": { "$in": ["eu", "uk"] },
+  "draft": { "$ne": true }
 }
 ```
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `query` | string | yes | Search query |
-| `collections` | string[] | yes | Collection names to search |
-| `top_k` | integer | no | Max results per collection, 1–200 |
-| `filters` | object | no | Metadata filters |
-| `min_score` | float | no | Minimum score |
-| `search_mode` | string | no | `semantic`, `keyword`, `hybrid` |
-| `rerank` | boolean | no | Override per-collection reranking |
-| `skip_cache` | boolean | no | Bypass Redis query caches for this request |
+| Operator | Operand | Matches |
+| --- | --- | --- |
+| a bare value, `$eq` | string, number or boolean | Equal. |
+| `$ne` | string, number or boolean | Not equal, including chunks without the field. |
+| `$gt`, `$gte`, `$lt`, `$lte` | number | Numeric comparison. Chunks whose field isn't a number don't match. |
+| `$in` | list of strings, numbers or booleans | Equal to any. An empty list matches nothing. |
 
-Each result includes a `collection` field.
+Field names use letters, digits and underscores and don't start with a digit. A filter holds at most 32 conditions. Three fields aren't metadata:
 
-```bash
-curl -X POST http://localhost:4000/v1/query \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"query":"machine learning","collections":["docs","papers"],"top_k":20}'
+- `id` matches the chunk ID (`$eq`, `$ne`, `$in`).
+- `document_id` matches the document. `""` matches raw vectors without a document.
+- `chunk_index` matches the chunk's position.
+
+On collections split by tenant, a key with a tenant always adds `{tenant_field: tenant}` to the filter. See [Tenants](/docs/concepts/tenants).
+
+## Query several collections
+
+```
+POST /v1/query
 ```
 
-</Accordion>
+Pinned keys get `403`.
 
-<Accordion title="POST /v1/batch/query — Batch query">
+Takes the fields above, plus `collections`, a list of 1 to 20 names. Collection defaults don't apply here: `top_k` defaults to 10 and `search_mode` to `semantic`. Each collection is searched with its own embedding model, then results are merged by score and cut to `top_k`. Scores from different collections and modes aren't strictly comparable, so prefer one mode.
 
-Run up to 20 independent queries in parallel. Each query item accepts the full single-collection body, including `skip_cache`.
+```bash
+curl -X POST "$BIGRAG_URL/v1/query" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query": "refund window", "collections": ["docs", "faq"], "top_k": 10}'
+```
+
+```json
+{ "results": [QueryResult], "query": "refund window", "collections": ["docs", "faq"], "total": 10 }
+```
+
+Each result carries `collection`. A search that takes over 120 seconds answers `503`.
+
+## Batch queries
+
+```
+POST /v1/batch/query
+```
+
+Pinned keys get `403`.
 
 ```json
 {
   "queries": [
-    {"collection": "docs", "query": "authentication", "top_k": 5},
-    {"collection": "papers", "query": "neural networks", "top_k": 10,
-     "search_mode": "hybrid", "filters": {"year": {"$gte": 2024}}}
+    { "collection": "docs", "query": "refund window", "top_k": 3 },
+    { "collection": "faq", "query": "shipping times", "search_mode": "keyword" }
   ]
 }
 ```
 
-Response: `{"results": [...]}` — an array of query responses in the same order as the input.
-
-</Accordion>
-</Accordions>
-
-## Analytics
-
-<Accordions type="multiple">
-<Accordion title="GET /v1/collections/{name}/analytics — Collection analytics">
-
-Rolling 24-hour, 7-day, and 30-day query statistics, cached for five minutes.
-
-**Response** `200`:
+Send 1 to 20 queries. Each item takes the fields of [Query a collection](#query-a-collection) plus `collection`, and uses that collection's defaults. Up to 8 run at once. Validation errors name the item, such as `queries.1.top_k`. If any query fails, the whole batch fails.
 
 ```json
-{
-  "collection": "docs",
-  "period_24h": { "query_count": 142, "avg_latency_ms": 45.2, "avg_score": 0.82, "avg_result_count": 8.3 },
-  "period_7d":  { "query_count": 1203, "avg_latency_ms": 48.1, "avg_score": 0.79, "avg_result_count": 7.9 },
-  "period_30d": { "query_count": 4521, "avg_latency_ms": 46.7, "avg_score": 0.80, "avg_result_count": 8.1 },
-  "top_queries": [
-    { "query": "authentication flow", "count": 23 }
-  ]
-}
+{ "results": [QueryResponse, QueryResponse] }
 ```
 
-</Accordion>
-</Accordions>
+Results are in the order of `queries`.
+
+## Logging
+
+Each search is written to the query log (kept for `query_log_retention_days`) for [usage](/docs/api-reference/usage) and [analytics](/docs/api-reference/collections#analytics), and to the [access log](/docs/api-reference/audit#access-log) with a hash of the query.

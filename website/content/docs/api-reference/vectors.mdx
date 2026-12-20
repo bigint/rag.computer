@@ -1,152 +1,103 @@
 ---
 title: Vectors
-description: Direct Turbopuffer-backed vector operations.
+description: Write, fetch and delete raw vectors in a collection's chunk table when you embed outside bigRAG.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+Raw vectors live in the same table as ingested chunks and are searched the same way. Use them when you compute embeddings yourself. A raw vector has no document: its `document_id` is `null` and it doesn't count toward document stats.
 
-Direct vector operations for custom embeddings or external embedding services, bypassing the document ingestion pipeline.
+A pinned key gets `404` for any other collection. Upserts and deletes are written to the [access log](/docs/api-reference/audit#access-log).
 
-Scoped API keys need `vector:write` for upsert and `vector:delete` for delete. `collection:write` no longer grants raw vector mutation.
-
-<Accordions type="multiple">
-
-<Accordion title="GET /v1/admin/vector-storage/overview — Admin storage overview">
-
-Session-only. Returns Turbopuffer health plus collection and vector totals for admin diagnostics.
+## Upsert vectors
 
 ```
-GET /v1/admin/vector-storage/overview
+POST /v1/collections/{name}/vectors/upsert
 ```
 
-**Response** `200`:
+Scope `vector:write`.
 
-```json
-{
-  "provider_health": {
-    "name": "turbopuffer",
-    "configured": true,
-    "status": "ok",
-    "error": null
-  },
-  "collections": [
-    {
-      "name": "docs",
-      "documents": 12,
-      "chunks": 480,
-      "bytes": 1048576
-    }
-  ],
-  "totals": { "collections": 1, "documents": 12, "chunks": 480, "bytes": 1048576 }
-}
+| Field | Type | Notes |
+| --- | --- | --- |
+| `vectors` | array | Up to `max_vector_upsert_count` (1000 by default) entries. |
+| `vectors[].id` | string | Required. An existing ID is replaced. |
+| `vectors[].embedding` | number[] | Required. Exactly the collection's `dimension` values. |
+| `vectors[].text` | string | Optional. Up to `max_vector_text_chars` (100000) characters. Feeds keyword search. |
+| `vectors[].metadata` | object | Optional. Up to `max_vector_metadata_bytes` (65536) bytes of JSON. Filters match it. |
+
+The body may be up to 64 MiB, depending on the dimension and limits.
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections/docs/vectors/upsert" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"vectors": [{"id": "faq-1", "embedding": [0.01, -0.02, 0.03], "text": "Refunds take 5 days.", "metadata": {"source": "faq"}}]}'
 ```
-
-</Accordion>
-
-<Accordion title="POST /v1/collections/{collection_name}/vectors/upsert — Upsert vectors">
-
-Insert or update vectors directly in the collection's Turbopuffer namespace.
-
-```
-POST /v1/collections/{collection_name}/vectors/upsert
-```
-
-**Request body:**
-
-```json
-{
-  "vectors": [
-    {
-      "id": "custom_001",
-      "embedding": [0.1, 0.2, 0.3],
-      "text": "Custom text content",
-      "metadata": { "source": "external" }
-    }
-  ]
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `vectors` | array | yes | List of vector entries |
-| `vectors[].id` | string | yes | Unique vector ID |
-| `vectors[].embedding` | array[float] | yes | Must match collection dimension |
-| `vectors[].text` | string | no | Associated text content |
-| `vectors[].metadata` | object | no | Arbitrary metadata |
-
-If the collection was created with `tenant_field`, each vector's metadata must include that field.
-
-Default request safety caps reject requests above 1,000 vectors per upsert, 100,000 text characters per vector, or 65,536 JSON metadata bytes per vector. Admins can tune these in instance settings.
-
-**Response** `200`:
 
 ```json
 { "status": "ok", "upserted": 1 }
 ```
 
-**Errors:**
+Using a chunk's ID, such as `<document_id>_3`, replaces that chunk and detaches it from its document.
 
-- `400` — Dimension mismatch, invalid vectors, or missing tenant metadata
-- `409` — Existing Turbopuffer namespace uses a different vector dimension than the collection
-- `413` — Too many vectors, too much vector text, or too much vector metadata
-- `404` — Collection not found
+| Status | When |
+| --- | --- |
+| `400` | An embedding has the wrong dimension, or the collection is split by tenant and a tenant-less caller left out `metadata.<tenant_field>`. |
+| `413` | Too many vectors, or a text or metadata over its limit. |
+| `422` | An entry has no `id` (`vectors.<i>.id`). |
 
-</Accordion>
+On a collection split by tenant, a key with a tenant has `metadata.<tenant_field>` set to its tenant.
 
-<Accordion title="POST /v1/collections/{collection_name}/vectors/delete — Delete vectors">
-
-Delete vectors by their IDs.
+## Fetch vectors
 
 ```
-POST /v1/collections/{collection_name}/vectors/delete
+POST /v1/collections/{name}/vectors/fetch
 ```
 
-The default request safety cap rejects requests above 10,000 IDs per delete. Admins can tune this in instance settings.
-
-**Request body:**
+Scope `vector:read`.
 
 ```json
-{ "ids": ["custom_001", "custom_002"] }
+{ "ids": ["faq-1", "0193…_0"] }
 ```
 
-**Response** `200`:
+At most `max_vector_upsert_count` IDs. Unknown IDs are left out.
+
+```json
+{
+  "vectors": [
+    {
+      "id": "faq-1",
+      "document_id": null,
+      "chunk_index": 0,
+      "text": "Refunds take 5 days.",
+      "metadata": { "source": "faq" },
+      "embedding": [0.01, -0.02, 0.03]
+    }
+  ]
+}
+```
+
+A key with a tenant sees only its tenant's vectors.
+
+## Delete vectors
+
+```
+POST /v1/collections/{name}/vectors/delete
+```
+
+Scope `vector:delete`. Send either `ids` or `filter`, not both.
+
+```json
+{ "ids": ["faq-1", "faq-2"] }
+```
+
+```json
+{ "filter": { "source": "faq", "year": { "$lt": 2020 } } }
+```
+
+`ids` holds at most `max_vector_delete_count` (10000) IDs. `filter` uses the [filter syntax](/docs/api-reference/query#filters). An empty body deletes nothing.
 
 ```json
 { "status": "ok", "deleted": 2 }
 ```
 
-**Errors:** `404` — Collection not found
+Deleting ingested chunks this way leaves their document's counts as they were. To remove a document and its chunks, [delete the document](/docs/api-reference/documents#delete-a-document).
 
-</Accordion>
-
-</Accordions>
-
-## Example: Custom Embeddings
-
-```bash
-# Upsert vectors with your own embeddings
-curl -X POST http://localhost:4000/v1/collections/custom/vectors/upsert \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "vectors": [
-      {
-        "id": "vec_001",
-        "embedding": [0.1, 0.2, 0.3],
-        "text": "Custom content",
-        "metadata": {"source": "external"}
-      }
-    ]
-  }'
-
-# Delete vectors
-curl -X POST http://localhost:4000/v1/collections/custom/vectors/delete \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"ids": ["vec_001"]}'
-```
-
-<Callout type="warn">
-  The embedding dimension must match the collection's configured dimension. Request vectors with the wrong dimension return `400`; an existing Turbopuffer namespace with a different dimension returns `409`.
-</Callout>
+A key with a tenant deletes only within its tenant. Naming another tenant in the filter answers `422`.

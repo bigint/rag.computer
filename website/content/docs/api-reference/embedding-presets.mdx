@@ -1,121 +1,128 @@
 ---
-title: Embedding Presets
-description: Reusable embedding provider + model configurations.
+title: Embedding presets
+description: Save a verified embedding provider, model, key and dimension once, then create collections from it.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+A preset holds an embedding provider, model, API key, optional base URL and dimension. Collections created from a preset use its key, so keys aren't copied into every collection. The key is sealed with `BIGRAG_SECRETS_KEY` and never returned.
 
-Base path: `/v1/admin/embedding-presets` — Session-only.
+All preset routes are **admin**, except the model list.
 
-Presets save an embedding provider, model, dimension, base URL, and API key once, then let you reference them when creating collections. Collections linked with `embedding_preset_id` read the preset live — preset updates affect those collections and invalidate their cached config.
+## The preset object
 
-The `api_key` column is Fernet-encrypted at rest with `BIGRAG_MASTER_KEY` — see [Encryption at rest](/docs/deployment/encryption).
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `name` | string | 1 to 80 characters, unique. |
+| `provider` | string | `openai`, `openai_compatible`, `cohere` or `voyage`. |
+| `model` | string | 1 to 120 characters. |
+| `base_url` | string or null | At most 500 characters. Required for `openai_compatible`. |
+| `dimension` | integer | 64 to 4096. |
+| `has_api_key` | boolean | |
+| `created_at`, `updated_at` | time | |
 
-<Accordions type="multiple">
-
-<Accordion title="GET /v1/admin/embedding-presets — List presets">
+## List presets
 
 ```
-GET /v1/admin/embedding-presets?limit=100&offset=0
+GET /v1/admin/embedding-presets
 ```
-
-**Response** `200`:
 
 ```json
-{
-  "presets": [
-    {
-      "id": "a1…",
-      "name": "OpenAI small",
-      "provider": "openai",
-      "model": "text-embedding-3-small",
-      "base_url": null,
-      "dimension": 1536,
-      "has_api_key": true,
-      "created_at": "2026-04-01T00:00:00Z",
-      "updated_at": "2026-04-01T00:00:00Z"
-    }
-  ],
-  "total": 1
-}
+{ "presets": [EmbeddingPreset], "total": 2 }
 ```
 
-The raw `api_key` is never returned; only `has_api_key` is surfaced.
-
-</Accordion>
-
-<Accordion title="POST /v1/admin/embedding-presets — Create preset">
+## Create a preset
 
 ```
 POST /v1/admin/embedding-presets
 ```
 
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Required. |
+| `provider` | string | Required. |
+| `model` | string | Required. |
+| `api_key` | string | Required. |
+| `dimension` | integer | Required. |
+| `base_url` | string | Required for `openai_compatible`. |
+
+bigRAG embeds a test string with these credentials before saving.
+
+```bash
+curl -b cookies.txt -X POST "$BIGRAG_URL/v1/admin/embedding-presets" \
+  -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"name": "OpenAI small", "provider": "openai", "model": "text-embedding-3-small", "api_key": "sk-...", "dimension": 1536}'
+```
+
+`201` returns the preset. `409` if the name is taken. A failed check answers `422` with one of these codes:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_KEY` | The provider refused the key. |
+| `NOT_FOUND` | The provider doesn't know the model. |
+| `MISSING_BASE_URL` | `openai_compatible` without `base_url`. |
+| `UNSAFE_BASE_URL` | The base URL points at a private address and isn't allowed by the `allowed_embedding_base_urls` or `allow_private_embedding_base_urls` settings. |
+| `TIMEOUT` | The provider didn't answer in time. |
+| `UNREACHABLE` | The provider couldn't be reached. |
+| `PROVIDER_ERROR` | Anything else. |
+
+## Update a preset
+
+```
+PATCH /v1/admin/embedding-presets/{id}
+```
+
+Send any of the create fields. Changing `provider`, `model`, `api_key` or `base_url` checks the credentials again. Collections that use the preset follow a new provider or model.
+
+`409` if the name is taken, or if `dimension` changes while any collection uses the preset: a collection's vectors have a fixed size.
+
+## Delete a preset
+
+```
+DELETE /v1/admin/embedding-presets/{id}
+```
+
 ```json
-{
-  "name": "Voyage 3 large",
-  "provider": "voyage",
-  "model": "voyage-3-large",
-  "dimension": 1024,
-  "api_key": "pa-..."
-}
+{ "status": "ok", "message": "Preset deleted." }
 ```
 
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `name` | string | yes | Unique |
-| `provider` | string | yes | `openai`, `openai_compatible`, `cohere`, or `voyage` |
-| `model` | string | yes | Provider model name |
-| `base_url` | string | no | Required for `openai_compatible`; optional override for OpenAI-compatible gateways |
-| `dimension` | integer | yes | Must match the model |
-| `api_key` | string | yes | Stored server-side |
+`409` while a collection uses it.
 
-**Response** `201`: preset without `api_key`.
-
-</Accordion>
-
-<Accordion title="PATCH /v1/admin/embedding-presets/{preset_id} — Update preset">
-
-```
-PATCH /v1/admin/embedding-presets/{preset_id}
-```
-
-Partial update — any combination of `name`, `provider`, `model`, `base_url`, `dimension`, `api_key`. Updating credentials propagates immediately to every collection linked via `embedding_preset_id`; their cached config is invalidated as part of the request.
-
-</Accordion>
-
-<Accordion title="POST /v1/admin/embedding-presets/test — Test preset credentials">
-
-Two forms:
+## Test credentials
 
 ```
 POST /v1/admin/embedding-presets/test
-POST /v1/admin/embedding-presets/{preset_id}/test
 ```
 
-The first form tests plaintext form values before create/update:
+Checks credentials without saving them.
+
+```json
+{ "provider": "voyage", "model": "voyage-3.5", "api_key": "pa-...", "base_url": null }
+```
+
+`200` returns `{"status": "ok", "message": "Embedding provider connection succeeded."}`. A failure answers `422` with a code from the table above.
+
+## Test a preset
+
+```
+POST /v1/admin/embedding-presets/{id}/test
+```
+
+Checks a saved preset's credentials. Same answers as above.
+
+## Known models
+
+```
+GET /v1/embeddings/models
+```
+
+Any signed-in caller; pinned keys get `403`. Lists the models bigRAG knows the dimension of, so a collection can pick its dimension from the model.
 
 ```json
 {
-  "provider": "openai_compatible",
-  "model": "text-embedding-3-small",
-  "base_url": "https://gateway.example.com/v1",
-  "api_key": "sk-..."
+  "models": [
+    { "provider": "openai", "model": "text-embedding-3-small", "dimension": 1536, "description": "OpenAI small embedding model." }
+  ]
 }
 ```
 
-The saved-preset form tests the encrypted key already stored for an existing preset. Both return `{"status":"ok","message":"Embedding provider connection succeeded"}` on success.
-
-</Accordion>
-
-<Accordion title="DELETE /v1/admin/embedding-presets/{preset_id} — Delete preset">
-
-```
-DELETE /v1/admin/embedding-presets/{preset_id}
-```
-
-Removes the preset. Returns `409` when any collection still references it via `embedding_preset_id` — switch those collections to a per-collection key (or another preset) first.
-
-</Accordion>
-
-</Accordions>
+It covers OpenAI `text-embedding-3-small`, `text-embedding-3-large` and `text-embedding-ada-002`; Cohere `embed-v4.0` and the v3 models; Voyage 4, 3.5, 3 large and domain models; and an `openai_compatible` entry for any compatible endpoint, whose dimension you set yourself. See [Embeddings](/docs/concepts/embeddings).

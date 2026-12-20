@@ -1,416 +1,283 @@
 ---
 title: Documents
-description: API endpoints for uploading, managing, and monitoring documents.
+description: Upload, list, inspect, reprocess, cancel and delete documents, singly or in batches.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+Uploading a file stores it, adds a `pending` document, and queues it for ingestion. A worker converts it, splits it into chunks, embeds them and marks the document `ready` or `failed`. See [Documents](/docs/concepts/documents) for the pipeline. For many files or resumable uploads, use [upload sessions](/docs/api-reference/upload-sessions).
 
-Base path: `/v1/collections/{collection_name}/documents`
+A pinned key gets `404` for any other collection. On a collection split by tenant, a key with a tenant sees and writes only its own tenant's documents, and a tenant-less key that isn't an admin session gets `400`. See [Tenants](/docs/concepts/tenants).
 
-All endpoints require [authentication](/docs/api-reference/authentication). API keys need:
+## Document object
 
-- `document:upload` — upload, batch upload, upload-session create/file/complete
-- `document:read` — list, get, chunks, elements, batch get/status
-- `document:delete` — delete, batch delete
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `collection_id` | uuid | |
+| `filename` | string | |
+| `file_type` | string | The extension without the dot, such as `pdf`. |
+| `file_size` | integer | Bytes. |
+| `chunk_count` | integer | |
+| `multimodal_element_count` | integer | |
+| `status` | string | `pending`, `processing`, `ready` or `failed`. |
+| `error_message` | string or null | Set when `failed`. |
+| `metadata` | object | |
+| `content_hash` | string or null | SHA-256 of the file. |
+| `deduped` | boolean | `true` when an upload matched an existing document. |
+| `progress` | object | See below. |
+| `created_at`, `updated_at` | timestamp | |
 
-## Core
+`progress` holds `document_id`, `collection_name`, `step`, `status`, `message`, `progress` (0 to 1) and `detail`. Steps are `queued`, `processing`, `model_loaded`, `converting`, `converted`, `text_extracted`, `chunked`, `embedding`, `retrying`, `complete`, `failed` and `cancelled`. Subscribe to the `document:<id>` [live topic](/docs/api-reference/errors#live-updates) to follow it.
 
-<Accordions type="multiple">
-<Accordion title="POST /v1/collections/{collection_name}/documents — Upload document">
+## Supported files
 
-Upload a document for ingestion. Uses `multipart/form-data`.
+`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.html`, `.htm`, `.md`, `.txt`, `.csv`, `.tsv`, `.json`, `.xml`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp` and `.tiff`. Binary formats must start with the right file signature, and empty files are refused.
+
+## Upload a document
+
+```
+POST /v1/collections/{name}/documents
+```
+
+Scope `document:upload`. Send `multipart/form-data`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `file` | file | Required. Up to `max_upload_size_mb` (64 by default). |
+| `metadata` | string | Optional JSON object. Text that isn't a JSON object is ignored. |
 
 ```bash
-curl -X POST http://localhost:4000/v1/collections/research/documents \
+curl -X POST "$BIGRAG_URL/v1/collections/docs/documents" \
   -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "file=@paper.pdf" \
-  -F 'metadata={"author": "Smith", "year": 2026}'
+  -F "file=@policy.pdf" \
+  -F 'metadata={"category": "policy", "year": 2026}'
 ```
 
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `file` | file | yes | The document file |
-| `metadata` | string (JSON) | no | JSON string of metadata to attach |
+Answers `201` with the document. If the collection already holds a file with the same content (and, on a tenant split, the same tenant), no new document is made: you get the existing one with `deduped: true`.
 
-**Supported file types:** `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.html`, `.htm`, `.md`, `.txt`, `.csv`, `.tsv`, `.xml`, `.json`, `.png`, `.jpg`, `.jpeg`, `.tiff`, `.bmp`, `.gif`
+`metadata` is checked against the collection's `metadata_schema`. On a collection split by tenant, a key with a tenant has `metadata.<tenant_field>` set for it, and an admin must set it.
 
-**Max file size:** 64 MB by default (configurable via `BIGRAG_MAX_UPLOAD_SIZE_MB`)
+| Status | When |
+| --- | --- |
+| `400` | Not multipart, unsupported or empty file, bad file signature, metadata fails the schema, or the collection has no embedding model. |
+| `413` | The file is over the size limit. |
+| `422` | `file` is missing. |
+| `503` | The ingestion queue is full (code `queue_full`, `Retry-After: 30`). The queue holds `queue_max_depth` pending and processing documents. |
 
-**Response** `201`:
+## Upload several documents
+
+```
+POST /v1/collections/{name}/documents/batch/upload
+```
+
+Scope `document:upload`. Send up to 100 files as repeated `files` fields, plus an optional `metadata` applied to all of them. Each file is limited by `max_upload_size_mb`, and the whole request by `max_batch_upload_size_mb` (128 by default).
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections/docs/documents/batch/upload" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" \
+  -F "files=@a.pdf" -F "files=@b.docx"
+```
 
 ```json
-{
-  "id": "660e8400-e29b-41d4-a716-446655440000",
-  "collection_id": "550e8400-e29b-41d4-a716-446655440000",
-  "filename": "paper.pdf",
-  "file_type": "pdf",
-  "file_size": 1048576,
-  "chunk_count": 0,
-  "multimodal_element_count": 0,
-  "status": "pending",
-  "error_message": null,
-  "metadata": { "author": "Smith", "year": 2026 },
-  "content_hash": "7f3c…",
-  "deduped": false,
-  "created_at": "2026-04-01T00:00:00Z",
-  "updated_at": "2026-04-01T00:00:00Z"
-}
+{ "documents": [Document, Document], "total": 2, "next_cursor": null }
 ```
 
-`content_hash` is a SHA-256 of the uploaded bytes used for deduplication. If the collection already has a document with the same hash, the existing record is returned with `deduped: true` instead of creating a duplicate. The uploaded original is used only as temporary ingestion staging and is deleted after processing reaches a terminal state. See [Collections → `content_hash` dedup](/docs/concepts/collections).
+Answers `201`. Documents come back in the order of the files. Errors name the file, such as `File 'b.docx' is empty.` One bad file fails the whole request.
 
-**Errors:** `400` — Unsupported file type or blocked by metadata-schema checks, `404` — Collection not found, `413` — File too large, `503` — Queue unavailable (document is stored as `failed`)
+## List documents
 
-</Accordion>
+```
+GET /v1/collections/{name}/documents
+```
 
-<Accordion title="GET /v1/collections/{collection_name}/documents — List documents">
+Scope `document:read`.
 
-| Parameter | Type | Default | Constraints |
-|-----------|------|---------|-------------|
-| `q` | string | — | Searches filename, file type, ID, and error text |
-| `status` | string | — | `pending`, `processing`, `ready`, `failed` |
-| `sort` | string | `created_at` | `created_at`, `updated_at`, `filename`, `file_size`, `chunk_count`, `status` |
-| `order` | string | `desc` | `asc` or `desc` |
-| `limit` | integer | `100` | 1–1,000 |
-| `offset` | integer | `0` | 0+ |
-| `cursor` | string | — | Cursor returned as `next_cursor`; requires `sort=created_at` |
-| `include_total` | boolean | `false` | Include the matching document count |
+| Query | Default | Notes |
+| --- | --- | --- |
+| `limit` | 100 | 1 to 1000. |
+| `offset`, `cursor`, `include_total` | | See [Pagination](/docs/api-reference/errors#pagination). |
+| `sort` | `created_at` | `created_at`, `updated_at`, `filename`, `file_size`, `chunk_count` or `status`. |
+| `order` | `desc` | `asc` or `desc`. |
+| `q` | | Up to 200 characters. Matches filename, file type, error message or ID. |
+| `status` | | `pending`, `processing`, `ready` or `failed`. |
 
-**Response** `200`:
+```bash
+curl "$BIGRAG_URL/v1/collections/docs/documents?status=failed&limit=20" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
+
+```json
+{ "documents": [Document], "total": null, "next_cursor": "eyJjcmVhdGVkX2F0Ijoi…" }
+```
+
+`next_cursor` is only returned when sorting by `created_at`. A cursor with another sort answers `400`.
+
+## List documents in every collection
+
+```
+GET /v1/documents
+```
+
+Scope `document:read`. Takes the same query parameters, plus `collection` to keep one collection. Each document also carries `collection_name`. A pinned key sees only its collection. A key with a tenant sees collections without a tenant split and its own tenant's documents in the rest. A tenant-less key that isn't an admin session sees only collections without a tenant split.
+
+## Get a document
+
+```
+GET /v1/collections/{name}/documents/{id}
+GET /v1/documents/{id}
+```
+
+Scope `document:read`. The second form finds the document in any collection the caller can reach. Both return the document object, or `404`.
+
+```bash
+curl "$BIGRAG_URL/v1/documents/0193a8f2-6c1e-7b3a-9d2f-4e5a6b7c8d9e" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
+
+## Batch status and get
+
+```
+POST /v1/collections/{name}/documents/batch/status
+POST /v1/collections/{name}/documents/batch/get
+```
+
+Scope `document:read`.
+
+```json
+{ "document_ids": ["0193…", "0193…"] }
+```
+
+Up to 100 IDs; more answers `400`. Duplicates are ignored, unknown IDs are left out, and a value that isn't a UUID answers `404`.
+
+`batch/status` returns a light view for polling:
 
 ```json
 {
   "documents": [
-    {
-      "id": "...",
-      "filename": "paper.pdf",
-      "file_type": "pdf",
-      "file_size": 1048576,
-      "chunk_count": 24,
-      "multimodal_element_count": 6,
-      "status": "ready",
-      "error_message": null,
-      "metadata": {},
-      "content_hash": "7f3c…",
-      "deduped": false,
-      "created_at": "...",
-      "updated_at": "..."
-    }
+    { "id": "0193…", "status": "processing", "error_message": null, "chunk_count": 0, "multimodal_element_count": 0, "progress": { "step": "embedding", "progress": 0.6 } }
   ],
-  "total": 15,
-  "next_cursor": null
+  "total": 1
 }
 ```
 
-</Accordion>
+`batch/get` returns `{ "documents": [Document], "total": 1 }`.
 
-<Accordion title="GET /v1/collections/{collection_name}/documents/{document_id} — Get document">
+## Chunks
 
-**Response** `200`: Full document object.
-
-**Errors:** `404` — Document or collection not found
-
-</Accordion>
-
-<Accordion title="DELETE /v1/collections/{collection_name}/documents/{document_id} — Delete document">
-
-Deletes the document and its associated vectors.
-
-**Response** `200`:
-
-```json
-{ "status": "ok", "message": "Document deleted" }
+```
+GET /v1/collections/{name}/documents/{id}/chunks
+GET /v1/documents/{id}/chunks
 ```
 
-**Errors:** `404` — Document or collection not found
-
-</Accordion>
-
-<Accordion title="GET /v1/collections/{collection_name}/documents/{document_id}/chunks — Get chunks">
-
-Get chunks for a processed document. If the document exists but its Turbopuffer namespace has not been created yet or was already removed, the endpoint returns an empty chunk list with `total: 0`.
-
-| Parameter | Type | Default | Constraints |
-|-----------|------|---------|-------------|
-| `limit` | integer | `50` | 1–1,000 |
-| `offset` | integer | `0` | 0+ |
-
-**Response** `200`:
+Scope `document:read`. `limit` defaults to 50 (1 to 1000), `offset` to 0. Chunks are in order.
 
 ```json
 {
   "chunks": [
-    {
-      "id": "chunk_001",
-      "document_id": "660e8400-e29b-41d4-a716-446655440000",
-      "text": "This is the first chunk of text...",
-      "chunk_index": 0,
-      "metadata": { "page": 1 }
-    }
+    { "id": "0193…_0", "document_id": "0193…", "text": "Refunds are accepted…", "chunk_index": 0, "metadata": { "category": "policy", "page_no": 1 } }
   ],
-  "total": 24
+  "total": 42
 }
 ```
 
-Each chunk returns `document_id` as a top-level field. `metadata` contains the remaining chunk/document payload metadata and omits fixed fields such as `text`, `chunk_index`, and `document_id`.
+`total` is the document's `chunk_count`. Chunk metadata is the document's metadata merged with the chunk's own fields, such as `page_no`, `char_start` and `char_end`.
 
-</Accordion>
+## Elements
 
-<Accordion title="GET /v1/collections/{collection_name}/documents/{document_id}/elements — Get elements">
+```
+GET /v1/collections/{name}/documents/{id}/elements
+```
 
-List stored multimodal document elements. Returns an empty list unless the collection had `multimodal_enabled` when the document was ingested.
+Scope `document:read`. Lists the tables, images and other elements pulled out of a document on a multimodal collection. `limit` defaults to 100 (1 to 1000).
 
-| Parameter | Type | Default | Constraints |
-|-----------|------|---------|-------------|
-| `limit` | integer | `100` | 1–1,000 |
-| `offset` | integer | `0` | 0+ |
-
-**Response** `200`:
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id`, `document_id`, `collection_id` | uuid | |
+| `element_index` | integer | |
+| `kind` | string | Such as `table`, `image` or `equation`. |
+| `text` | string | |
+| `summary`, `caption` | string or null | |
+| `asset_path` | string or null | Where the extracted image is stored. |
+| `page_no`, `char_start`, `char_end` | integer or null | |
+| `bbox` | any | Bounding box on the page, when known. |
+| `surrounding_context` | string or null | |
+| `metadata` | object | |
+| `enrichment_status` | string | |
+| `enrichment_error` | string or null | |
+| `created_at`, `updated_at` | timestamp | |
 
 ```json
-{
-  "elements": [
-    {
-      "id": "880e8400-e29b-41d4-a716-446655440000",
-      "document_id": "660e8400-e29b-41d4-a716-446655440000",
-      "collection_id": "550e8400-e29b-41d4-a716-446655440000",
-      "element_index": 2,
-      "kind": "table",
-      "text": "| Metric | Value |",
-      "summary": null,
-      "caption": null,
-      "asset_path": null,
-      "page_no": 1,
-      "bbox": null,
-      "char_start": 240,
-      "char_end": 410,
-      "surrounding_context": "Nearby extracted text...",
-      "metadata": { "source": "docling" },
-      "enrichment_status": "not_requested",
-      "enrichment_error": null,
-      "created_at": "2026-04-01T00:00:00Z",
-      "updated_at": "2026-04-01T00:00:00Z"
-    }
-  ],
-  "total": 1
-}
+{ "elements": [DocumentElement], "total": 3 }
 ```
 
-`kind` is one of `text`, `heading`, `table`, `image`, `equation`, or `unknown`. `enrichment_status` is `not_requested`, `pending`, `ready`, or `failed`.
-
-</Accordion>
-
-<Accordion title="GET /v1/documents/{document_id} — Global document lookup">
-
-Convenience read endpoints that resolve the document by UUID without the caller supplying the collection name. Still requires `document:read`; collection-pinned API keys can only use them for documents that belong to their pinned collection.
+## Reprocess a document
 
 ```
-GET /v1/documents/{document_id}
-GET /v1/documents/{document_id}/chunks
+POST /v1/collections/{name}/documents/{id}/reprocess
 ```
 
-</Accordion>
-</Accordions>
+Scope `document:upload`. Drops the document's chunks and elements and queues it again from the stored file. A `pending` document is returned as it is.
 
-## Batch & sessions
+The stored file is deleted once ingestion finishes, whether it succeeded or failed. So reprocessing a `ready` or `failed` document usually answers `409` with "The original file is no longer stored; upload it again." To re-ingest, delete the document and upload the file again.
 
-<Accordions type="multiple">
-<Accordion title="POST /v1/collections/{collection_name}/documents/batch/upload — Batch upload">
+| Status | When |
+| --- | --- |
+| `200` | The document, now `pending`. |
+| `409` | It's processing, or its file is gone. |
+| `503` | The queue is full. |
 
-Upload up to 100 files in one request. Each file goes through the same extension sniffing, metadata-schema validation, and `content_hash` deduplication pipeline as the single-file upload endpoint.
+## Reprocess several documents
+
+```
+POST /v1/collections/{name}/documents/batch/reprocess
+```
+
+Scope `document:upload`. Body `{ "document_ids": [...] }`, up to 100.
+
+```json
+{ "status": "ok", "queued": 1, "errors": [{ "document_id": "0193…", "error": "The original file is no longer stored; upload it again." }] }
+```
+
+Pending documents are skipped without an error.
+
+## Cancel a document
+
+```
+POST /v1/collections/{name}/documents/{id}/cancel
+```
+
+Scope `document:delete`. Stops a `pending` or `processing` document: it becomes `failed` with the message `Canceled.` and its chunks are removed. Returns the document. Anything else answers `409`.
+
+## Delete a document
+
+```
+DELETE /v1/collections/{name}/documents/{id}
+```
+
+Scope `document:delete`. Deletes the document, its chunks, its elements and any stored file.
 
 ```bash
-curl -X POST http://localhost:4000/v1/collections/docs/documents/batch/upload \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "files=@paper1.pdf" \
-  -F "files=@paper2.pdf" \
-  -F 'metadata={"source": "batch-import"}'
-```
-
-**Response** `201`:
-
-```json
-{
-  "documents": [
-    {
-      "id": "660e8400-e29b-41d4-a716-446655440000",
-      "filename": "paper.pdf",
-      "status": "pending",
-      "deduped": false
-    },
-    {
-      "id": "770e8400-e29b-41d4-a716-446655440000",
-      "filename": "duplicate.pdf",
-      "status": "ready",
-      "deduped": true
-    }
-  ],
-  "total": 2
-}
-```
-
-If queueing fails for an item, that document is still returned but with `status: "failed"` plus an `error_message`, rather than being left stuck in `pending`.
-
-</Accordion>
-
-<Accordion title="POST /v1/collections/{collection_name}/upload-sessions — Upload sessions">
-
-Upload sessions are the large-upload path for thousands of local files. They create one durable session, then upload files one request at a time so browsers and proxies never build a giant multipart body.
-
-**Create session:**
-
-```
-POST /v1/collections/{collection_name}/upload-sessions
+curl -X DELETE "$BIGRAG_URL/v1/collections/docs/documents/0193a8f2-6c1e-7b3a-9d2f-4e5a6b7c8d9e" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY"
 ```
 
 ```json
-{
-  "total_files": 10000,
-  "total_bytes": 2147483648,
-  "metadata": { "source": "folder-import" }
-}
+{ "status": "ok", "message": "Document deleted." }
 ```
 
-**Response** `201`:
+If the stored file can't be removed, the document is kept and the request answers `503`. Try again.
+
+## Delete several documents
+
+```
+POST /v1/collections/{name}/documents/batch/delete
+```
+
+Scope `document:delete`. Body `{ "document_ids": [...] }`.
 
 ```json
-{
-  "id": "upload-session-id",
-  "status": "preparing",
-  "total_files": 10000,
-  "uploaded_files": 0,
-  "queued_files": 0,
-  "processing_files": 0,
-  "completed_files": 0,
-  "failed_files": 0,
-  "recent_items": []
-}
+{ "status": "ok", "deleted": 2, "errors": [{ "document_id": "0193…", "error": "No such document." }] }
 ```
 
-**Upload one file:**
+## Audit
 
-```
-POST /v1/collections/{collection_name}/upload-sessions/{session_id}/files
-```
-
-```bash
-curl -X POST http://localhost:4000/v1/collections/docs/upload-sessions/$SESSION_ID/files \
-  -H "Authorization: Bearer $BIGRAG_API_KEY" \
-  -F "client_item_id=folder-000001" \
-  -F "file=@contract.pdf"
-```
-
-Each accepted file is validated, deduped by `content_hash`, staged temporarily, converted into a `Document`, and queued for ingestion. Failed files are recorded as upload-session items and do not abort the session.
-
-**Session lifecycle endpoints:**
-
-```
-GET  /v1/collections/{collection_name}/upload-sessions/{session_id}
-POST /v1/collections/{collection_name}/upload-sessions/{session_id}/complete
-POST /v1/collections/{collection_name}/upload-sessions/{session_id}/cancel
-```
-
-- `GET` — returns aggregate counts plus the latest active or failed items.
-- `complete` — marks the upload phase closed; ingestion can still continue until all linked documents are `ready` or `failed`. If a linked document is deleted after upload, its session item is reported as `canceled` instead of `queued`.
-- `cancel` — closes the session and cancels active queued documents created by that session.
-
-</Accordion>
-
-<Accordion title="POST /v1/collections/{collection_name}/documents/batch/get — Batch get">
-
-Fetch full metadata for up to 100 documents by ID.
-
-```json
-{ "document_ids": ["doc-id-1", "doc-id-2"] }
-```
-
-**Response** `200`:
-
-```json
-{
-  "documents": [
-    {
-      "id": "doc-id-1",
-      "collection_id": "...",
-      "filename": "paper.pdf",
-      "file_type": "pdf",
-      "file_size": 1048576,
-      "chunk_count": 24,
-      "status": "ready",
-      "error_message": null,
-      "metadata": {},
-      "content_hash": "7f3c…",
-      "deduped": false,
-      "created_at": "...",
-      "updated_at": "..."
-    }
-  ],
-  "total": 1
-}
-```
-
-Unlike Batch Status (which returns only `id`, `status`, `error_message`, `chunk_count`), this endpoint returns the complete document object including `filename`, `file_size`, `file_type`, and `metadata`.
-
-</Accordion>
-
-<Accordion title="POST /v1/collections/{collection_name}/documents/batch/delete — Batch delete">
-
-Delete any number of documents in one request. The server processes the request in internal chunks, so large deletes avoid oversized database predicates, unbounded vector-store calls, and unbounded cleanup fan-out. Partial success is supported — missing or failed deletes are returned in `errors` rather than aborting the whole batch.
-
-```json
-{ "document_ids": ["doc-id-1", "doc-id-2"] }
-```
-
-**Response** `200`:
-
-```json
-{
-  "status": "ok",
-  "deleted": 2,
-  "errors": [
-    { "document_id": "doc-id-3", "error": "Document not found" }
-  ]
-}
-```
-
-</Accordion>
-</Accordions>
-
-## Status & polling
-
-<Accordions type="multiple">
-<Accordion title="POST /v1/collections/{collection_name}/documents/batch/status — Batch status">
-
-Check status of up to 100 documents.
-
-```json
-{ "document_ids": ["doc-id-1", "doc-id-2"] }
-```
-
-Returns `id`, `status`, `chunk_count`, `error_message`, and the latest `progress` snapshot for each found document. API clients can poll this endpoint after batch upload until every requested document is `ready` or `failed`.
-
-</Accordion>
-
-<Accordion title="GET /v1/collections/{collection_name}/documents/{document_id} — Single document polling">
-
-Use `GET /v1/collections/{collection_name}/documents/{document_id}` for a single document. Poll while `status` is `pending` or `processing`, then stop once it reaches `ready` or `failed`.
-
-Document status responses include a `progress` object with the latest ingestion event snapshot:
-
-```json
-{
-  "status": "processing",
-  "chunk_count": 0,
-  "progress": {
-    "step": "ocr",
-    "status": "processing",
-    "message": "OCR pages 1-10 of 652",
-    "progress": 0.12,
-    "detail": { "page_start": 1, "page_end": 10, "pages_total": 652 }
-  }
-}
-```
-
-</Accordion>
-</Accordions>
+Uploads, deletes, reprocessing and cancels are written to the [audit log](/docs/api-reference/audit) as `document.upload`, `document.batch_upload`, `document.delete`, `document.batch_delete`, `document.reprocess`, `document.batch_reprocess` and `document.cancel`.

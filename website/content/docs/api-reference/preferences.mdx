@@ -1,52 +1,40 @@
 ---
-title: User Preferences
-description: Per-user JSON blob for admin UI state.
+title: Preferences
+description: A per-account JSON object for admin UI state, with a sealed personal chat key.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+Both routes are **session**: a signed-in account. API keys get `403`.
 
-Base path: `/v1/auth/preferences` — Session-only.
+Preferences are a JSON object kept per account. The admin UI keeps its own state there. bigRAG reads one path: `chat.openai_key`, the account's personal chat key.
 
-A JSON scratch-pad scoped to the logged-in user. The admin UI uses it to persist sidebar state, default collection filter, preferred search mode, and similar client-side prefs. The server only interprets documented sensitive paths so it can encrypt and redact secrets.
-
-## Get Preferences
+## Get preferences
 
 ```
 GET /v1/auth/preferences
 ```
 
-**Response** `200`:
-
 ```json
-{
-  "data": {
-    "sidebar_collapsed": false,
-    "default_collection": "knowledge_base",
-    "chat": { "search_mode": "hybrid", "top_k": 10 }
-  }
-}
+{ "data": { "chat": { "search_mode": "hybrid", "has_openai_key": true } } }
 ```
 
-New users return `{"data": {}}`.
+A new account gets `{"data": {}}`. The chat key is never returned: `chat.has_openai_key` is `true` when one is saved.
 
-## Update Preferences
+## Update preferences
 
 ```
 PUT /v1/auth/preferences
 ```
 
-Deep-merges the request body into the stored preferences. Keys not present in the request are preserved. Ordinary keys sent as `null` are stored as `null`; documented sensitive paths such as `chat.openai_key` are cleared when sent as `null`.
+The body is `{"data": {...}}` or the bare object. It is deep-merged into what is stored: objects merge key by key, anything else replaces the stored value.
 
-```json
-{ "data": { "default_collection": "knowledge_base" } }
+```bash
+curl -b cookies.txt -X PUT "$BIGRAG_URL/v1/auth/preferences" \
+  -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"data": {"chat": {"openai_key": "sk-..."}}}'
 ```
 
-The body may be either `{"data": {...}}` or a bare object — both are accepted.
+- `chat.openai_key` set to a string checks the key against the instance's chat provider and base URL, then seals it with `BIGRAG_SECRETS_KEY`. A rejected key answers `422` on `chat.openai_key`.
+- `chat.openai_key` set to `null` or `""` removes it.
+- `chat.has_openai_key` in the body is ignored.
 
-**Response** `200`: echoes the merged public `data`.
-
-Sensitive paths such as `chat.openai_key` are Fernet-encrypted at rest when `BIGRAG_MASTER_KEY` is configured. Preference responses do not return the key; they return `chat.has_openai_key` instead.
-
-<Callout type="info">
-  There is no size validation beyond the standard request-body limit, but keep payloads small (&lt;64 KB) — this isn't a document store.
-</Callout>
+`200` returns the merged object. Chat uses this key when a request carries none. See [Chat](/docs/concepts/chat).

@@ -1,120 +1,76 @@
 ---
 title: Users
-description: Admin endpoints for managing accounts.
+description: List, create, update and delete the accounts that sign in to bigRAG.
 ---
 
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+All user routes are **admin**: a signed-in admin account. API keys get `403`.
 
-Base path: `/v1/admin/users`
+The [User](/docs/api-reference/authentication#user) object is described under Authentication. Roles are `admin` and `member`. Members can use collections, search and chat in the admin UI; only admins manage users, keys, settings and other admin pages.
 
-All endpoints require a **session** (they reject API keys) and the caller must be an admin. The first admin is created via [`POST /v1/auth/setup`](/docs/api-reference/authentication); this resource mints every admin after that.
-
-<Accordions type="multiple">
-
-<Accordion title="GET /v1/admin/users — List users">
+## List users
 
 ```
 GET /v1/admin/users
 ```
 
-**Query parameters:**
+Paginated, oldest first. `limit` defaults to 50, at most 200. See [Pagination](/docs/api-reference/errors#pagination).
 
-| Parameter | Type | Default | Notes |
-|-----------|------|---------|-------|
-| `limit` | integer | `50` | 1–200 |
-| `offset` | integer | `0` | — |
-
-**Response** `200`:
-
-```json
-{
-  "users": [
-    {
-      "id": "c71f71c7-bfc5-46a8-a7f4-e36e7fd6b9f3",
-      "email": "admin@example.com",
-      "display_name": "Admin",
-      "role": "admin",
-      "last_login_at": "2026-04-12T10:22:00Z",
-      "created_at": "2026-04-01T00:00:00Z",
-      "updated_at": "2026-04-01T00:00:00Z"
-    }
-  ],
-  "total": 1
-}
+```bash
+curl -b cookies.txt "$BIGRAG_URL/v1/admin/users?include_total=true"
 ```
 
-</Accordion>
+```json
+{ "users": [User], "total": 3, "next_cursor": null }
+```
 
-<Accordion title="POST /v1/admin/users — Create user">
+## Create a user
 
 ```
 POST /v1/admin/users
 ```
 
+| Field | Type | Notes |
+| --- | --- | --- |
+| `email` | string | Required. A valid address, at most 254 characters. Stored lowercase. |
+| `password` | string | Required. 8 to 256 characters. |
+| `display_name` | string | Optional. At most 120 characters. |
+| `role` | string | `admin` (default) or `member`. |
+
+```bash
+curl -b cookies.txt -X POST "$BIGRAG_URL/v1/admin/users" \
+  -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"email": "sam@example.com", "password": "a-long-password", "role": "member"}'
+```
+
+`201` returns the User. `409` if the email is taken, `422` if a field is invalid.
+
+## Update a user
+
+```
+PATCH /v1/admin/users/{id}
+```
+
+Send only the fields to change: `email`, `display_name`, `role`, `password`, with the same rules as create. Setting `password` signs the user out everywhere.
+
+`200` returns the User.
+
+| Status | When |
+| --- | --- |
+| `400` | The change would demote the last admin. |
+| `404` | No such user. |
+| `409` | The email is taken. |
+| `422` | A field is invalid. |
+
+## Delete a user
+
+```
+DELETE /v1/admin/users/{id}
+```
+
+Deletes the account, its sessions and its API keys.
+
 ```json
-{
-  "email": "member@example.com",
-  "password": "at-least-8-chars",
-  "display_name": "Jane",
-  "role": "member"
-}
+{ "status": "ok", "message": "User deleted." }
 ```
 
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `email` | string | yes | Unique |
-| `password` | string | yes | Argon2id hashed, ≥8 chars |
-| `display_name` | string | no | — |
-| `role` | string | no | `admin` or `member`; defaults to `admin` |
-
-**Response** `201`: full user object.
-
-**Errors:** `422` (short password or invalid body), `409` (email taken).
-
-</Accordion>
-
-<Accordion title="PATCH /v1/admin/users/{user_id} — Update user">
-
-```
-PATCH /v1/admin/users/{user_id}
-```
-
-```json
-{ "email": "jane@example.com", "display_name": "Jane D.", "role": "admin", "password": "new-password" }
-```
-
-Changing `password` revokes every existing session for that user.
-
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `email` | string | no | Must remain unique |
-| `display_name` | string | no | — |
-| `role` | string | no | `admin` or `member`; rejected when demoting the last admin |
-| `password` | string | no | ≥8 chars; revokes that user's sessions |
-
-**Response** `200`: updated user.
-
-**Errors:** `400` (last-admin demotion), `409` (email taken), `404`.
-
-</Accordion>
-
-<Accordion title="DELETE /v1/admin/users/{user_id} — Delete user">
-
-```
-DELETE /v1/admin/users/{user_id}
-```
-
-Deletes a user along with their sessions, API keys, and audit footprint.
-
-Rejected when:
-
-- The caller is trying to delete themselves
-- The target is the only remaining admin
-
-**Response** `200`: `{"status": "ok", "message": "..."}`.
-
-**Errors:** `400` (last-admin / self-delete), `404`.
-
-</Accordion>
-
-</Accordions>
+`400` if it is your own account or the last admin. `404` if there is no such user.

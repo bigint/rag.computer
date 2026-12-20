@@ -1,115 +1,116 @@
 ---
 title: Status
-description: Lightweight status endpoints for admin UI polling.
+description: Platform counts, ingestion queue health, worker state and per-collection Postgres storage.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordions, Accordion } from "fumadocs-ui/components/accordion";
+These routes feed the admin UI's overview. Pinned API keys get `403` on all of them.
 
-Status endpoints return page-specific aggregate numbers for dashboards and operators. They are designed for short-interval polling and do not cache stat totals. Readiness and provider health checks may still cache dependency probes because they are not document or traffic stats.
+## Platform stats
 
-<Callout type="warn">
-Collection-pinned API keys cannot use the cross-collection status endpoints. Use collection-specific document, stats, query, and upload-session endpoints for pinned integrations.
-</Callout>
-
-<Accordions type="multiple">
-
-<Accordion title="GET /v1/status/overview — Overview status">
-
-Authenticated overview numbers for platform stats and readiness.
-
-```http
-GET /v1/status/overview
+```
+GET /v1/stats
 ```
 
-**Response** `200`:
+Any signed-in caller.
+
+```bash
+curl "$BIGRAG_URL/v1/stats" -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
 
 ```json
 {
-  "platform": {
-    "collections": 4,
-    "documents": {
-      "total": 124,
-      "ready": 120,
-      "pending": 1,
-      "processing": 2,
-      "failed": 1,
-      "total_chunks": 9200,
-      "total_tokens": 1820432,
-      "total_size_bytes": 52428800
-    },
-    "webhooks": 2,
-    "queue": {},
-    "workers": {
-      "online": true,
-      "heartbeat_at": "2026-05-25T06:00:00Z",
-      "heartbeat_age_seconds": 4
-    }
+  "status": "ok",
+  "collections": 4,
+  "documents": {
+    "total": 210, "ready": 205, "pending": 3, "processing": 1, "failed": 1,
+    "total_chunks": 18400, "total_tokens": 4100000, "total_size_bytes": 98000000
   },
-  "readiness": {
-    "status": "ok",
-    "version": "2026.5.23",
-    "postgres": true,
-    "vector_store": true,
-    "redis": true
-  }
+  "webhooks": 2,
+  "queue": {
+    "queued": 3, "completed": 205, "failed": 1, "pending": 3, "processing": 1,
+    "retrying": 0, "leased_processing": 1, "stale_processing": 0
+  },
+  "queue_health": { "status": "ok", "reasons": [] },
+  "workers": { "online": true, "status": "online", "workers": 4, "heartbeat_at": null, "heartbeat_age_seconds": null },
+  "webhook_outbox": { "pending": 0, "failed": 0 },
+  "connector_jobs": { "pending": 0, "running": 0, "failed": 0 }
 }
 ```
 
-Requires a session or an API key with `collection:read`. Collection-pinned API keys are blocked.
+The queue is the `documents` table:
 
-</Accordion>
+| Field | Meaning |
+| --- | --- |
+| `pending` (and `queued`) | Waiting for a worker, including documents waiting to retry. |
+| `retrying` | Pending documents that already failed at least once. |
+| `processing` | Claimed by a worker. |
+| `leased_processing` | Processing with a live lease. |
+| `stale_processing` | Processing with an expired lease. The leader puts them back in the queue. |
+| `completed`, `failed` | Documents that are `ready` or `failed`. |
 
-<Accordion title="GET /v1/status/collections — Collections aggregate status">
+`workers` reports this process: `workers` is `BIGRAG_WORKERS`, and `online` is `false` when it is `0`. `queue_health.status` is `ok`, `degraded` or `down`, with `reasons` from `worker_offline`, `worker_offline_with_active_queue` (down), `stale_processing_jobs` and `retrying_jobs`. `status` repeats it.
 
-Authenticated collection and document aggregate numbers.
+`webhook_outbox` counts pending and failed webhook deliveries. `connector_jobs` counts connector sync jobs.
 
-```http
+## Overview
+
+```
+GET /v1/status/overview
+```
+
+Scope `collection:read`. Returns the platform stats and the [readiness report](/docs/api-reference/health#readiness) together:
+
+```json
+{ "platform": PlatformStats, "readiness": Readiness }
+```
+
+## Collections status
+
+```
 GET /v1/status/collections
 ```
 
-**Response** `200`:
+Scope `collection:read`.
 
 ```json
 {
   "collections_total": 4,
-  "documents_total": 124,
-  "documents_ready": 120,
-  "documents_pending": 1,
-  "documents_processing": 2,
+  "documents_total": 210,
+  "documents_ready": 205,
+  "documents_pending": 3,
+  "documents_processing": 1,
   "documents_failed": 1,
-  "total_chunks": 9200,
-  "total_tokens": 1820432,
-  "total_size_bytes": 52428800
+  "total_chunks": 18400,
+  "total_tokens": 4100000,
+  "total_size_bytes": 98000000
 }
 ```
 
-Requires a session or an API key with `collection:read`. Collection-pinned API keys are blocked.
+## Vector storage
 
-</Accordion>
-
-<Accordion title="GET /v1/status/usage — Usage status">
-
-Authenticated usage report for the usage page.
-
-```http
-GET /v1/status/usage?window_days=30
+```
+GET /v1/admin/vector-storage/overview
 ```
 
-Uses the same response shape as [`GET /v1/usage`](/docs/api-reference/usage). Requires a session or an API key with `audit:read`. Collection-pinned API keys are blocked.
+**Admin.** Postgres storage per collection.
 
-</Accordion>
-
-<Accordion title="GET /v1/admin/status/access — Access-log header status">
-
-Admin-only access-log numbers for the access-log page header cards.
-
-```http
-GET /v1/admin/status/access?window_days=7
+```json
+{
+  "provider": "postgres",
+  "health": { "status": "ok", "error": null, "version": "0.8.1" },
+  "collections": [
+    {
+      "name": "docs",
+      "documents": 120,
+      "chunks": 9800,
+      "bytes": 51000000,
+      "vector_rows": 9800,
+      "vector_bytes": 61000000,
+      "vector_index": "hnsw"
+    }
+  ],
+  "totals": { "collections": 1, "documents": 120, "chunks": 9800, "bytes": 51000000, "vector_rows": 9800, "vector_bytes": 61000000 }
+}
 ```
 
-Uses the same response shape as `GET /v1/admin/access/overview`. Requires an admin session.
-
-</Accordion>
-
-</Accordions>
+`provider` is always `postgres`. `health.version` is the pgvector version. `bytes` is the size of the source files. `vector_rows` and `vector_bytes` are the row count and total size of the collection's chunk table. `vector_index` is `hnsw`, or `exact` for collections over 4000 dimensions. See [Collections](/docs/concepts/collections).

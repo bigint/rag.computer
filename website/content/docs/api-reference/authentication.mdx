@@ -1,151 +1,200 @@
 ---
 title: Authentication
-description: Admin accounts with session cookies and minted API keys.
+description: Sign in with an account and a session cookie, or call the API with a bigrag_sk_ key, and set up the first admin with the setup code.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+Every `/v1` request and `/mcp` is authenticated in one of two ways:
 
-Every request is authenticated as either:
+- **A session cookie**, `bigrag_session`, from signing in with email and password. The admin UI uses it.
+- **An API key**, `Authorization: Bearer bigrag_sk_…`, minted by an admin under **API keys**. SDKs, scripts and MCP clients use it.
 
-- **An admin account** via a session cookie (used by the admin UI and browser-based flows), or
-- **An API key** (`bigrag_sk_…`) minted by an admin (used by backend services, SDKs, and automation).
+Only `GET /v1/auth/setup-status`, `POST /v1/auth/setup` and `POST /v1/auth/login` work without either. Anything else answers `401` with code `unauthorized`. `/health`, `/health/ready` and `/up` are open, see [Health](/docs/api-reference/health).
 
-## First-run setup
+A request may also be refused before it reaches a handler:
 
-A fresh install has no users. The first admin is created via the one-time setup endpoint, which is the only admin-capable endpoint that works without authentication.
+- `403` if its `Host` isn't the host of `BIGRAG_URL`. Health checks are exempt.
+- `403` with code `csrf` if it is a signed-in `POST`, `PUT`, `PATCH` or `DELETE` without an `Origin` header, or with an `Origin` that is neither `BIGRAG_URL` nor in the `cors_origins` runtime setting. Requests with a bearer key skip this check.
 
-```bash
-# Check whether setup is still required
-curl http://localhost:4000/v1/auth/setup-status
-# → {"needs_setup": true}
-
-# Create the first admin (works exactly once)
-curl -X POST http://localhost:4000/v1/auth/setup \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "admin@example.com",
-    "password": "a-strong-password",
-    "display_name": "Admin"
-  }'
-```
-
-Once at least one admin exists, `setup-status` returns `{"needs_setup": false}` and `/v1/auth/setup` returns `409`.
-
-The admin UI exposes the same flow at `http://localhost:3000/setup`. After the first admin is created, the UI redirects the signed-in admin to `/onboarding` to create a verified embedding preset and save Turbopuffer settings before collection work. The setup endpoint itself still only creates the first admin and session.
-
-## Session auth (admin UI, browser)
-
-Logging in returns a `bigrag_session` cookie (configurable via `BIGRAG_SESSION_COOKIE_NAME`). All subsequent requests from that browser are authenticated by the cookie.
-
-```bash
-curl -X POST http://localhost:4000/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -c cookies.txt \
-  -d '{"email": "admin@example.com", "password": "a-strong-password"}'
-
-curl http://localhost:4000/v1/auth/me -b cookies.txt
-```
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/v1/auth/login` | Email + password → session cookie |
-| `POST` | `/v1/auth/logout` | Clear current session |
-| `POST` | `/v1/auth/logout-all` | Revoke every session for the current user |
-| `GET`  | `/v1/auth/me` | Return the current user |
-| `GET`  | `/v1/auth/whoami` | Return the current principal's identity, auth method, and (for API keys) scopes / collection pin — used by SDKs and the MCP server to self-configure |
-| `POST` | `/v1/auth/password` | Change password; revokes all other sessions |
-
-Session cookie attributes are seeded from `BIGRAG_SESSION_COOKIE_*` bootstrap values and can also be managed through [`/v1/admin/settings`](/docs/api-reference/instance-settings). The admin UI does not expose those fields on the Security tab. In production you must set `session_cookie_secure=true` before serving admin traffic over HTTPS.
-
-<Callout type="info">
-Some endpoints (create user, manage API keys, change passwords) require a **session** and cannot be invoked with an API key — this keeps long-lived keys from being able to self-replicate or escalate.
-</Callout>
-
-## API key auth (SDKs, services)
-
-API keys are minted by an admin at `/v1/admin/api-keys` (or via the admin UI → **API keys**). The plaintext key is shown **once**:
-
-```bash
-curl -X POST http://localhost:4000/v1/admin/api-keys \
-  -b cookies.txt \
-  -H "Content-Type: application/json" \
-  -d '{"name": "ingestion-worker", "scopes": ["collection:read", "document:*"]}'
-# → {"id": "...", "name": "ingestion-worker", "prefix": "bigrag_sk_abcd", ...,
-#     "key": "bigrag_sk_abcd…_XXXXXXXXXXXXXXXXXXXXXXXX"}
-```
+## API keys
 
 Send the key as a bearer token:
 
 ```bash
-curl http://localhost:4000/v1/collections \
-  -H "Authorization: Bearer bigrag_sk_…"
+curl "$BIGRAG_URL/v1/collections" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY"
 ```
 
-### Key fields
+A key carries:
 
-| Field | Notes |
-|-------|-------|
-| `name` | Human-readable label |
-| `prefix` | First 12 chars; safe to display |
-| `scopes` | `["resource:action", …]`; omit / empty stores `["*:*"]` for full access |
-| `expires_at` | RFC3339; `null` = never |
-| `active` | Disable without deleting |
-| `last_used_at` | Updated on each successful auth |
+| Field | Meaning |
+| --- | --- |
+| `scopes` | `resource:action` pairs. `*:*` (the default) allows everything a key can do. |
+| `collection` | Optional. Pins the key to one collection: every other collection answers `404`. |
+| `tenant` | Optional. Pins the key to one tenant of collections that are split by tenant. |
 
-Collection pins and scopes are independent: a key with `collection: "docs"` and omitted / empty `scopes` has full access inside `docs`, while cross-collection requests stay blocked by the pin.
+Resources are `collection`, `document`, `query`, `chat`, `webhook`, `api_key`, `user`, `audit`, `vector` and `*`. Actions are `read`, `write`, `upload`, `delete`, `admin` and `*`. A missing scope answers `403` with code `missing_scope`. Each route's scope is listed on its page.
 
-### Scopes
+Keys never act as admins. Routes marked **admin** need a signed-in admin account; routes marked **session** need any signed-in account. A key calling either gets `403`. Pinned keys can't call routes that span collections and get `403` there. See [Security](/docs/concepts/security) and [Tenants](/docs/concepts/tenants).
 
-Scopes use `resource:action` with `*` as a wildcard.
+## Sessions
 
-| Scope | Grants |
-|-------|--------|
-| `collection:read` | List / get collections |
-| `collection:write` | Create / update collections |
-| `collection:delete` | Delete / truncate collections |
-| `document:upload` | Upload documents, batch upload, and upload-session create/file/complete |
-| `document:read` | List / get documents, chunks, elements, batch get/status, upload-session status, and global `/v1/documents/{id}` lookups |
-| `document:delete` | Delete documents, cancel upload sessions, and batch delete |
-| `query:read` | Run queries |
-| `chat:read` | Read generated question suggestions |
-| `chat:write` | Generate chat answers and question suggestions |
-| `vector:write` | Direct raw vector upsert |
-| `vector:delete` | Direct raw vector delete |
-| `audit:read` | Read the API-key-capable usage rollups at `/v1/usage` and `/v1/status/usage` |
-| `*:*` | Full access |
+A session lasts 7 days. The cookie is `HttpOnly`, `SameSite=Lax` by default, and `Secure` when `BIGRAG_URL` is `https`. The `session_cookie_secure`, `session_cookie_samesite` and `session_cookie_domain` [runtime settings](/docs/api-reference/instance-settings) change it.
 
-A key missing a required scope returns `403` with `{"detail": "API key missing required scope: <scope>"}`.
+```bash
+curl -c cookies.txt -X POST "$BIGRAG_URL/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "admin@example.com", "password": "a-long-password"}'
 
-If a key is pinned to a single `collection`, that pin is enforced even on the global read helpers like `/v1/documents/{id}` by resolving the document's owning collection before returning it. Cross-collection status endpoints (`/v1/status/overview`, `/v1/status/collections`, and `/v1/status/usage`) are blocked for pinned keys.
+curl -b cookies.txt "$BIGRAG_URL/v1/auth/me"
+```
 
-## Which endpoints accept which auth
+Signed-in changes from a browser must carry `Origin`. curl doesn't send it, so add `-H "Origin: $BIGRAG_URL"` when you script with a cookie.
 
-| Endpoint group | Session | API key | No auth |
-|----------------|:-------:|:-------:|:-------:|
-| `GET /health`, `GET /health/ready` | ✓ | ✓ | ✓ |
-| `GET /v1/auth/setup-status`, `POST /v1/auth/setup` (first run only) | — | — | ✓ |
-| `POST /v1/auth/login` | — | — | ✓ |
-| `/v1/auth/*` (logout, me, whoami, password) | ✓ | ✓* | — |
-| `/v1/collections`, `/v1/collections/**`, `/v1/query`, `/v1/batch/query`, `/v1/stats`, `/v1/usage`, `/v1/status/overview`, `/v1/status/collections`, `/v1/status/usage`, `/v1/embeddings/models` | ✓ | ✓ | — |
-| `/v1/admin/api-keys`, `/v1/admin/users`, `/v1/admin/settings`, `/v1/admin/vector-storage`, `/v1/admin/connectors`, `/v1/admin/webhooks`, `/v1/admin/embedding-presets`, `/v1/admin/mcp-servers` | ✓ | — | — |
-| `/v1/admin/access`, `/v1/admin/audit`, `/v1/admin/status/access`, `/v1/auth/preferences` | ✓ | — | — |
+## Setup status
 
-\* Read-only auth endpoints (`/me`) accept either; state-changing ones (`/password`, `/logout-all`) require a session.
+```
+GET /v1/auth/setup-status
+```
 
-## Password policy
+Public.
 
-- Argon2id hashed at rest
-- Minimum 8 characters (enforced on `/setup`, user create, and password change)
-- Changing a password revokes every existing session for that user
+```json
+{ "needs_setup": true, "version": "1.0.0" }
+```
 
-## Error responses
+`needs_setup` is `true` until the first account exists. `version` is `BIGRAG_VERSION`.
 
-| Status | Meaning |
-|--------|---------|
-| `401 Unauthorized` | No session cookie and no bearer token |
-| `403 Forbidden` | Authenticated but role or scope is insufficient |
-| `409 Conflict` | `/v1/auth/setup` called after initial admin exists |
+## Set up
 
-<Callout type="warn">
-Always run the API behind TLS in production. Session cookies are `Secure`-flagged only when `session_cookie_secure` is true, whether that value comes from `BIGRAG_SESSION_COOKIE_SECURE` or the instance settings API. API keys are bearer credentials that anyone holding them can use.
-</Callout>
+```
+POST /v1/auth/setup
+```
+
+Public. Creates the first admin and signs them in. It works once.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `setup_code` | string | Required. Print it with `bigrag setup-code` (with Docker Compose: `docker compose exec bigrag bigrag setup-code`). It is derived from `BIGRAG_SECRET_KEY`. While no account exists, the server prints it at startup when its output is a terminal. |
+| `email` | string | Required. A valid address, at most 254 characters. |
+| `password` | string | Required. 8 to 256 characters. |
+| `display_name` | string | Optional. At most 120 characters. |
+
+```bash
+curl -c cookies.txt -X POST "$BIGRAG_URL/v1/auth/setup" \
+  -H "Content-Type: application/json" \
+  -d '{"setup_code": "3f9c…", "email": "admin@example.com", "password": "a-long-password"}'
+```
+
+`201` sets the session cookie and returns `{"user": User}`.
+
+| Status | When |
+| --- | --- |
+| `403` | The setup code is wrong. |
+| `409` | bigRAG is already set up. |
+| `422` | A field is invalid. |
+| `429` | Too many wrong codes from this address (code `too_many_attempts`, with `Retry-After`). |
+
+## Sign in
+
+```
+POST /v1/auth/login
+```
+
+Public.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `email` | string | Required. |
+| `password` | string | Required. |
+
+`200` sets the session cookie and returns `{"user": User}`. A wrong email or password answers `401`. Ten failures for the same address and email within 15 minutes answer `429` with code `too_many_attempts` and `Retry-After` until the window passes.
+
+## Sign out
+
+```
+POST /v1/auth/logout
+```
+
+Any signed-in caller. Ends the current session and clears the cookie. With an API key it does nothing but answer.
+
+```json
+{ "status": "ok", "message": "Signed out." }
+```
+
+## Sign out everywhere
+
+```
+POST /v1/auth/logout-all
+```
+
+**Session.** Ends every session of the current account and clears the cookie.
+
+## Current user
+
+```
+GET /v1/auth/me
+```
+
+Any signed-in caller whose key or session belongs to an account. Returns `{"user": User}`.
+
+### User
+
+| Field | Type |
+| --- | --- |
+| `id` | uuid |
+| `email` | string |
+| `display_name` | string |
+| `role` | `admin` or `member` |
+| `last_login_at` | time or null |
+| `created_at` | time |
+| `updated_at` | time |
+
+## Who am I
+
+```
+GET /v1/auth/whoami
+```
+
+Any signed-in caller. SDKs and MCP clients use it to learn what their key can do.
+
+```bash
+curl "$BIGRAG_URL/v1/auth/whoami" -H "Authorization: Bearer $BIGRAG_API_KEY"
+```
+
+```json
+{
+  "authenticated": true,
+  "auth_method": "api_key",
+  "user_id": "0193…",
+  "user_email": "admin@example.com",
+  "display_name": "Admin",
+  "role": "admin",
+  "api_key_id": "0193…",
+  "api_key_name": "backend",
+  "scopes": ["*:*"],
+  "collection": null,
+  "tenant": null,
+  "mcp": false
+}
+```
+
+`auth_method` is `session` or `api_key`. `api_key_name` and `scopes` are set for keys only. `mcp` is `true` for keys minted under [MCP servers](/docs/api-reference/mcp-servers).
+
+## Change password
+
+```
+POST /v1/auth/password
+```
+
+**Session.**
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `current_password` | string | Required. A wrong one answers `422` on this field. |
+| `new_password` | string | Required. 8 to 256 characters. |
+
+`200` ends every session of the account, clears the cookie and returns `{"status": "ok", "message": "Password changed; sign in again."}`.
+
+## Reset a password from the shell
+
+If no admin can sign in, pipe a new password into `bigrag reset-password <email>` where the server runs. It also signs out their sessions. See [Production](/docs/deployment/production).

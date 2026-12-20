@@ -1,0 +1,124 @@
+---
+title: Upload sessions
+description: Upload large sets of files one at a time, retry failed files, and track ingestion for the whole set.
+---
+
+An upload session groups many single-file uploads. You declare how many files and bytes you'll send, upload each file with a client ID, and poll the session for progress. Retrying a file with the same client ID replaces a failed attempt and leaves a good one alone, so an interrupted upload can resume.
+
+A session belongs to the user who made it and to one collection. Others get `404`. A pinned key gets `404` for any other collection.
+
+## Session object
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `collection_id`, `collection_name` | uuid, string | |
+| `status` | string | See below. |
+| `total_files`, `total_bytes` | integer | As declared. |
+| `uploaded_files` | integer | Files received so far, including failed ones. |
+| `queued_files`, `processing_files`, `completed_files`, `failed_files`, `canceled_files` | integer | |
+| `active_files` | integer | Queued plus processing. |
+| `recent_items` | array | Up to 20 items, active ones first. |
+| `metadata` | object | Applied to every document. |
+| `created_at`, `updated_at` | timestamp | |
+| `closed_at` | timestamp or null | |
+
+Status moves from `preparing` (nothing uploaded) to `uploading` (some files uploaded), `ingesting` (all files in, some still queued or processing), then `complete`. It is `failed` when no file succeeded, and `canceled` after a cancel.
+
+### Items
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `client_item_id` | string | Your ID for the file. |
+| `document_id` | uuid or null | |
+| `filename`, `file_type`, `file_size` | | |
+| `content_hash` | string or null | |
+| `status` | string | `queued`, `ingesting`, `complete`, `failed` or `canceled`. |
+| `document_status` | string or null | The document's status. |
+| `error_message` | string or null | |
+| `created_at`, `updated_at` | timestamp | |
+
+## Create a session
+
+```
+POST /v1/collections/{name}/upload-sessions
+```
+
+Scope `document:upload`.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `total_files` | integer | Required. 1 to `max_upload_session_files` (10000 by default). |
+| `total_bytes` | integer | At least 0, up to `max_upload_session_size_mb` (102400 by default). |
+| `metadata` | object | Optional. Checked against the collection's `metadata_schema`. |
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections/docs/upload-sessions" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" -H "Content-Type: application/json" \
+  -d '{"total_files": 250, "total_bytes": 734003200, "metadata": {"source": "archive"}}'
+```
+
+Answers `201` with the session.
+
+| Status | When |
+| --- | --- |
+| `400` | Too many files, metadata fails the schema, or the collection has no embedding model. |
+| `413` | `total_bytes` is over the limit. |
+| `422` | `total_files` or `total_bytes` is out of range. |
+
+## Upload a file
+
+```
+POST /v1/collections/{name}/upload-sessions/{id}/files
+```
+
+Scope `document:upload`. Send `multipart/form-data` with `file` and an optional `client_item_id`. Without one, the server makes one up, so you can't retry that file.
+
+```bash
+curl -X POST "$BIGRAG_URL/v1/collections/docs/upload-sessions/0193…/files" \
+  -H "Authorization: Bearer $BIGRAG_API_KEY" \
+  -F "file=@report-017.pdf" -F "client_item_id=report-017"
+```
+
+```json
+{ "item": UploadSessionItem, "session": UploadSession }
+```
+
+Answers `201`. A file that is too large, empty, unsupported, or over the session's byte budget doesn't fail the request: it is recorded as a `failed` item with its reason. So does a full ingestion queue. Files matching an existing document reuse it.
+
+| Status | When |
+| --- | --- |
+| `400` | The session already has `total_files` items. |
+| `409` | The session is complete, failed or canceled. |
+| `422` | `file` is missing. |
+
+## Get a session
+
+```
+GET /v1/collections/{name}/upload-sessions/{id}
+```
+
+Scope `document:read`. Returns the session. Poll it, or subscribe to the `collection:<id>` [live topic](/docs/api-reference/errors#live-updates).
+
+## Complete a session
+
+```
+POST /v1/collections/{name}/upload-sessions/{id}/complete
+```
+
+Scope `document:upload`. Marks that you've finished sending files and sets `closed_at`. Documents keep ingesting. Returns the session. A canceled session answers `409`.
+
+## Cancel a session
+
+```
+POST /v1/collections/{name}/upload-sessions/{id}/cancel
+```
+
+Scope `document:delete`. Queued documents from the session are marked `failed` with `Upload session canceled.` and their stored files removed. Documents already processing finish. Finished documents stay.
+
+```json
+{ "status": "ok", "message": "Upload session canceled." }
+```
+
+Sessions are written to the [audit log](/docs/api-reference/audit) as `upload_session.create`, `upload_session.file`, `upload_session.complete` and `upload_session.cancel`.

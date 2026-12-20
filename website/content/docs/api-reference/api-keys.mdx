@@ -1,132 +1,106 @@
 ---
-title: API Keys
-description: Mint, list, update, rotate, and revoke bigrag_sk_ keys.
+title: API keys
+description: Mint, list, update, rotate and delete bigrag_sk_ keys with scopes, a collection pin and a tenant pin.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordion, Accordions } from "fumadocs-ui/components/accordion";
+All API key routes are **admin**: a signed-in admin account. Keys can't manage keys.
 
-Base path: `/v1/admin/api-keys` — Session-only. You cannot mint new keys using an existing key.
+A key's secret is shown once, when it is created or rotated. bigRAG stores only its SHA-256 digest. Keys made for [MCP servers](/docs/api-reference/mcp-servers) don't appear here.
 
-Plaintext values are returned **once** on creation or rotation and are never re-retrievable — only the prefix and a keyed hash are persisted. When `BIGRAG_MASTER_KEY` is unset, older development keys may use the legacy SHA-256 hash format.
+## The API key object
 
-During master-key rotation, API-key lookup checks `BIGRAG_MASTER_KEY` plus `BIGRAG_MASTER_KEY_PREVIOUS`, so existing keys continue to authenticate while you rotate and rewrite stored hashes.
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | |
+| `name` | string | |
+| `prefix` | string | The first characters of the secret, such as `bigrag_sk_ABCD`, to tell keys apart. |
+| `active` | boolean | Inactive keys answer `401`. |
+| `scopes` | string[] | `resource:action` pairs. See [Authentication](/docs/api-reference/authentication#api-keys). |
+| `collection` | string or null | The collection the key is pinned to. |
+| `tenant` | string or null | The tenant the key is pinned to. See [Tenants](/docs/concepts/tenants). |
+| `last_used_at` | time or null | Updated at most once a minute. |
+| `expires_at` | time or null | After it, the key answers `401`. |
+| `created_at`, `updated_at` | time | |
 
-<Accordions type="multiple">
-
-<Accordion title="GET /v1/admin/api-keys — List keys">
+## List keys
 
 ```
-GET /v1/admin/api-keys?limit=50&offset=0
+GET /v1/admin/api-keys
 ```
 
-**Response** `200`:
+Paginated, newest first. `limit` defaults to 50, at most 200.
 
 ```json
-{
-  "keys": [
-    {
-      "id": "b0f8…",
-      "name": "ingestion-worker",
-      "prefix": "bigrag_sk_abcd",
-      "active": true,
-      "scopes": ["document:*", "collection:read"],
-      "collection": null,
-      "expires_at": null,
-      "last_used_at": "2026-04-12T10:21:44Z",
-      "created_at": "2026-04-01T00:00:00Z",
-      "updated_at": "2026-04-01T00:00:00Z"
-    }
-  ],
-  "total": 1
-}
+{ "keys": [APIKey], "total": null, "next_cursor": null }
 ```
 
-</Accordion>
-
-<Accordion title="POST /v1/admin/api-keys — Create key">
+## Create a key
 
 ```
 POST /v1/admin/api-keys
 ```
 
-```json
-{
-  "name": "ingestion-worker",
-  "scopes": ["document:*", "collection:read"],
-  "expires_at": "2027-01-01T00:00:00Z"
-}
+| Field | Type | Notes |
+| --- | --- | --- |
+| `name` | string | Required. At most 80 characters. |
+| `scopes` | string[] | Optional. Defaults to `["*:*"]`. Each must be `resource:action` with a known resource and action. |
+| `collection` | string | Optional. Pins the key to this collection, which must exist. |
+| `tenant` | string | Optional. Pins the key to this tenant. At most 200 characters. |
+| `expires_at` | time | Optional. |
+
+```bash
+curl -b cookies.txt -X POST "$BIGRAG_URL/v1/admin/api-keys" \
+  -H "Origin: $BIGRAG_URL" -H "Content-Type: application/json" \
+  -d '{"name": "support bot", "scopes": ["query:read", "collection:read"], "collection": "support", "tenant": "acme"}'
 ```
 
-| Field | Type | Required | Notes |
-|-------|------|----------|-------|
-| `name` | string | yes | Human label |
-| `scopes` | string[] | no | Omit / empty stores `["*:*"]` for full access. See [scopes](/docs/api-reference/authentication#scopes) |
-| `expires_at` | string (RFC3339) | no | `null` = never |
-| `collection` | string \| null | no | Pin this key to one collection |
-
-**Response** `201`:
+`201` returns the key with its secret under `key`:
 
 ```json
 {
-  "id": "b0f8…",
-  "name": "ingestion-worker",
-  "prefix": "bigrag_sk_abcd",
+  "id": "0193…",
+  "name": "support bot",
+  "prefix": "bigrag_sk_K7QX",
   "active": true,
-  "scopes": ["document:*", "collection:read"],
-  "collection": null,
-  "expires_at": "2027-01-01T00:00:00Z",
+  "scopes": ["query:read", "collection:read"],
+  "collection": "support",
+  "tenant": "acme",
   "last_used_at": null,
-  "created_at": "2026-04-12T10:21:44Z",
-  "updated_at": "2026-04-12T10:21:44Z",
-  "key": "bigrag_sk_abcd_…_XXXXXXXXXXXXXXXXXXXXXXXX"
+  "expires_at": null,
+  "created_at": "2026-12-20T10:00:00Z",
+  "updated_at": "2026-12-20T10:00:00Z",
+  "key": "bigrag_sk_K7QX…"
 }
 ```
 
-<Callout type="warn">
-  Store `key` immediately — it is not retrievable later.
-</Callout>
+The answer carries `Cache-Control: no-store`. `422` if a field is invalid, including a `collection` that doesn't exist.
 
-</Accordion>
-
-<Accordion title="PATCH /v1/admin/api-keys/{key_id} — Update key">
+## Update a key
 
 ```
-PATCH /v1/admin/api-keys/{key_id}
+PATCH /v1/admin/api-keys/{id}
+```
+
+Send only what changes: `name`, `active`, `expires_at`, `scopes`, `collection`, `tenant`. An empty string clears `collection` or `tenant`. An empty `scopes` list resets to `["*:*"]`.
+
+`200` returns the key without its secret. `404` if there is no such key.
+
+## Rotate a key
+
+```
+POST /v1/admin/api-keys/{id}/rotate
+```
+
+Replaces the secret, reactivates the key and clears `last_used_at`. The old secret stops working at once. `200` returns the key with the new secret under `key`.
+
+## Delete a key
+
+```
+DELETE /v1/admin/api-keys/{id}
 ```
 
 ```json
-{ "name": "ingest-prod", "active": false, "scopes": ["query:read"] }
+{ "status": "ok", "message": "API key deleted." }
 ```
 
-Any combination of `name`, `active`, `expires_at`, `scopes`, and `collection` is permitted. Updating `scopes` to `[]` stores `["*:*"]` for full access. Deactivating (`active: false`) is the non-destructive way to freeze a leaked key while you investigate; the audit log still references it.
-
-**Response** `200`: updated key (without `key`).
-
-</Accordion>
-
-<Accordion title="POST /v1/admin/api-keys/{key_id}/rotate — Rotate key">
-
-```
-POST /v1/admin/api-keys/{key_id}/rotate
-```
-
-Rotates the plaintext secret, resets `last_used_at`, re-enables the key, and invalidates the previous hash. Scopes, collection pinning, expiration, and name are preserved.
-
-**Response** `200`: same shape as create, including one-time `key`.
-
-</Accordion>
-
-<Accordion title="DELETE /v1/admin/api-keys/{key_id} — Delete key">
-
-```
-DELETE /v1/admin/api-keys/{key_id}
-```
-
-Permanently revokes the key. Any in-flight request that has already been authenticated still completes; subsequent requests return `401`.
-
-**Response** `200`: `{"status": "ok", "message": "API key deleted"}`.
-
-</Accordion>
-
-</Accordions>
+`404` if there is no such key.
