@@ -1,0 +1,48 @@
+---
+title: Scaling
+description: Ingest more documents at once with BIGRAG_WORKERS and separate bigrag worker processes.
+---
+
+One `bigrag serve` process does everything: it serves HTTP, ingests documents, delivers webhooks, syncs connectors and runs the periodic jobs. That is enough for most instances. When ingestion is the bottleneck, add workers.
+
+## What runs where
+
+| Work | `bigrag serve` | `bigrag worker` |
+| --- | --- | --- |
+| API, admin UI, `/live`, `/mcp` | Yes | No |
+| Document ingestion and enrichment | `BIGRAG_WORKERS` at a time | `BIGRAG_WORKERS` at a time |
+| Webhook deliveries | Yes | Yes |
+| Connector syncs | Yes | Yes |
+| Periodic jobs | One process at a time | One process at a time |
+
+Every process takes work from the same tables in Postgres. A job is claimed with `FOR UPDATE SKIP LOCKED`, so two processes never take the same one, and `LISTEN/NOTIFY` wakes them as soon as there is work. A process that dies mid-document loses its lease, and the document goes back in the queue.
+
+The periodic jobs are lease reaping, connector schedules, retention cleanup and embedding-cache trimming. One process leads them through a Postgres advisory lock; if it stops, another takes over within seconds.
+
+## More at once in one process
+
+`BIGRAG_WORKERS` (default 4, up to 256) is how many documents one process ingests at the same time. Raise it when docling-serve and your embedding provider can keep up. Each document's chunks are embedded in batches of `ingestion_batch_size`, with at most `embedding_concurrency` requests per provider endpoint across the process; the limiter backs off when the provider rate limits.
+
+`BIGRAG_WORKERS=0` stops document ingestion in that process. Webhooks and connector syncs still run there.
+
+## Separate workers
+
+`bigrag worker` runs the background work without HTTP. Run as many as you like, with the same environment as `bigrag serve`:
+
+- **Docker Compose**: `docker compose --profile worker up -d --scale bigrag-worker=3`. See [Docker](/docs/deployment/docker).
+- **Railway**: a second service from the repository with the start command `/bigrag/bin/bigrag worker` and no public networking. See [Railway](/docs/deployment/railway).
+- **Anything else**: the `yoginth/bigrag` image with the command `worker`.
+
+To keep the web process for HTTP only, set `BIGRAG_WORKERS=0` on it and let the workers ingest.
+
+### Shared files
+
+An upload is written to staging by the process that received it and read by whichever process ingests it. On one machine, a shared volume is enough: Compose mounts the `uploads` volume into `bigrag` and `bigrag-worker`. Across machines, stage uploads in S3 or R2 with the `BIGRAG_STORAGE_S3_*` variables so every process reads the same files. See [Configuration](/docs/getting-started/configuration).
+
+## The other parts
+
+- **docling-serve** converts every PDF, Office file and image. It is usually the slowest step. Give it more CPU, run its GPU image, or run several behind a load balancer, and raise `conversion_timeout` for very large files.
+- **Postgres** holds records, chunks and the queues. Size it for your chunk count: each chunk is a row with a `halfvec` embedding and a full-text index entry, in a table per collection with an HNSW index (up to 4000 dimensions).
+- **The embedding provider** sets the ceiling for ingestion speed. `embedding_concurrency` caps requests per endpoint.
+
+The queue holds at most `queue_max_depth` documents (10,000 by default); past that, uploads get `503` with code `queue_full`. See [Documents](/docs/concepts/documents#queue-limit).

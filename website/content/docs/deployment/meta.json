@@ -1,4 +1,4 @@
 {
   "title": "Deployment",
-  "pages": ["docker", "railway", "production", "encryption"]
+  "pages": ["docker", "railway", "production", "scaling", "encryption"]
 }

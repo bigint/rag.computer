@@ -1,324 +1,111 @@
 ---
 title: Production
-description: Configuration and best practices for production deployments.
+description: What to set and check before bigRAG takes real traffic, and how to back it up and upgrade it.
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
-import { Accordions, Accordion } from "fumadocs-ui/components/accordion";
+A checklist for running bigRAG for real, whether with [Docker](/docs/deployment/docker), on [Railway](/docs/deployment/railway) or elsewhere.
 
-## Production hardening checklist
+## Checklist
 
-Tick these off before pointing real traffic at a bigRAG deployment:
+- [ ] `BIGRAG_URL` is the exact `https://` address people use.
+- [ ] HTTPS in front of bigRAG keeps the `Host` header and passes WebSockets and streamed responses.
+- [ ] `BIGRAG_SECRET_KEY` and `BIGRAG_SECRETS_KEY` are random, and kept in a secret manager.
+- [ ] Postgres is 18 with pgvector, backed up, and reached with `sslmode=require` or stricter when it is remote.
+- [ ] The image tag is a release, not `latest`.
+- [ ] `/health/ready` is monitored.
+- [ ] `trusted_proxies` lists your proxy, so logs and rate limits see real client addresses.
+- [ ] Uploads are staged on a volume, or in S3 when workers run on other machines.
+- [ ] Retention settings fit your policy.
 
-- [ ] `BIGRAG_ENV=prod` — enables the startup guard.
-- [ ] `BIGRAG_MASTER_KEY` set to a 32-byte Fernet key (see [Encryption at rest](/docs/deployment/encryption)).
-- [ ] Rotate `POSTGRES_PASSWORD` from the shipped default (`bigrag`).
-- [ ] `BIGRAG_SESSION_COOKIE_SECURE=true` and terminate TLS at your reverse proxy (nginx, Caddy, Traefik, Cloudflare).
-- [ ] `BIGRAG_LOG_LEVEL=info` and `BIGRAG_LOG_FORMAT=json` for production log collection. Local `dev.sh` also uses `info` by default for readable progress.
-- [ ] `BIGRAG_CORS_ORIGINS` set to an explicit list of your admin UI / app origins — no `*`.
-- [ ] `BIGRAG_TRUSTED_PROXIES` set to the CIDRs of your own reverse proxies if bigRAG sits behind nginx, Caddy, Traefik, or a load balancer.
-- [ ] Redis with `requirepass` set and `appendonly yes` persisted to a mounted volume.
-- [ ] Turbopuffer API key and region saved from the admin UI for managed vector and full-text search.
-- [ ] Postgres warm-standby replica for failover.
-- [ ] Disaster-recovery strategy for Postgres, Turbopuffer exports, Redis, and the local staging volume.
-- [ ] Set `metadata_schema` on collections that accept untrusted metadata so uploads with invalid shape are rejected at the edge.
-- [ ] Wire `GET /v1/admin/audit` into your SIEM / log pipeline.
-- [ ] Configure webhooks to your monitoring stack for `connector.sync.failed` events so connector errors don't sit silently.
+## The URL and the proxy
 
-## Startup safety guard
+bigRAG serves plain HTTP on `PORT` (4000). Put a reverse proxy or a load balancer in front of it that serves HTTPS, and set `BIGRAG_URL` to that address, such as `https://rag.example.com`.
 
-bigRAG refuses to boot when `BIGRAG_ENV=prod` is set **and** any of the following insecure defaults are still active:
+- **Host.** bigRAG answers `403` to a request for any host other than `BIGRAG_URL`'s, except the health routes. Pass the original `Host` header.
+- **WebSockets.** The admin UI's live updates use `/live`. Allow the `Upgrade` header.
+- **Streaming.** Chat answers are server-sent events, and `/mcp` streams too. Turn off response buffering for them, and allow requests of a few minutes.
+- **Body size.** Uploads can be as large as `max_upload_size_mb` (64 MB by default). Raise the proxy's limit to match.
+- **Origin.** The admin UI's requests that change something must carry an `Origin` equal to `BIGRAG_URL`. If the UI is served from another origin, add it to `cors_origins`.
 
-- `BIGRAG_SESSION_COOKIE_SECURE` is `false` — set to `true` so cookies are HTTPS-only.
-- `BIGRAG_DATABASE_URL` still uses the shipped `bigrag:bigrag` credentials — rotate the Postgres password.
-- `BIGRAG_MASTER_KEY` is unset — bigRAG needs a Fernet key to envelope-encrypt provider credentials, embedding-cache rows, and Redis cache payloads. See [Encryption at rest](/docs/deployment/encryption).
-- `BIGRAG_HOST` binds to `0.0.0.0` or `::` without `BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD=true` after you have confirmed the service sits behind TLS and a network boundary.
-- `BIGRAG_SESSION_COOKIE_DOMAIN` is set while `BIGRAG_TRUSTED_PROXIES` is empty.
+With `https`, bigRAG marks the session cookie `Secure` and sends `Strict-Transport-Security`.
 
-When the guard trips, it logs every violation before exiting so you can fix the whole list in one edit. To run with development defaults (e.g. on a private network behind a VPN), leave `BIGRAG_ENV` unset or set it to `dev`.
+A Caddy example:
 
-## Production Docker Compose
-
-```yaml
-services:
-  bigrag-api:
-    image: yoginth/bigrag-api:<release-tag>
-    ports:
-      - "4000:4000"
-    volumes:
-      - bigrag_data:/data
-    environment:
-      BIGRAG_ENV: prod
-      BIGRAG_DATABASE_URL: postgres://bigrag:strongpassword@postgres:5432/bigrag
-      BIGRAG_REDIS_URL: ${BIGRAG_REDIS_URL}
-      BIGRAG_HOST: 0.0.0.0
-      BIGRAG_MASTER_KEY: ${BIGRAG_MASTER_KEY}
-      BIGRAG_MASTER_KEY_PREVIOUS: '${BIGRAG_MASTER_KEY_PREVIOUS:-[]}'
-      BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD: "true"
-      BIGRAG_SESSION_COOKIE_SECURE: "true"
-      BIGRAG_SESSION_COOKIE_SAMESITE: "lax"
-      BIGRAG_CORS_ORIGINS: '["https://admin.example.com"]'
-      BIGRAG_TRUSTED_PROXIES: '["10.0.0.0/8"]'
-      BIGRAG_LOG_LEVEL: info
-      BIGRAG_LOG_FORMAT: json
-      BIGRAG_UPLOAD_DIR: /data/uploads
-      BIGRAG_WORKER_HEALTHCHECK_KEY: "${BIGRAG_WORKER_HEALTHCHECK_KEY:-bigrag:dramatiq:worker:heartbeat}"
-    deploy:
-      resources:
-        limits:
-          memory: 4g
-          cpus: "4"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-
-  bigrag-worker:
-    image: yoginth/bigrag-api:<release-tag>
-    command: ["bigrag-worker", "--processes", "1", "--threads", "8"]
-    volumes:
-      - bigrag_data:/data
-    environment:
-      BIGRAG_ENV: prod
-      BIGRAG_DATABASE_URL: postgres://bigrag:strongpassword@postgres:5432/bigrag
-      BIGRAG_REDIS_URL: ${BIGRAG_REDIS_URL}
-      BIGRAG_MASTER_KEY: ${BIGRAG_MASTER_KEY}
-      BIGRAG_MASTER_KEY_PREVIOUS: '${BIGRAG_MASTER_KEY_PREVIOUS:-[]}'
-      BIGRAG_SESSION_COOKIE_SECURE: "true"
-      BIGRAG_SESSION_COOKIE_SAMESITE: "lax"
-      BIGRAG_CORS_ORIGINS: '["https://admin.example.com"]'
-      BIGRAG_TRUSTED_PROXIES: '["10.0.0.0/8"]'
-      BIGRAG_LOG_LEVEL: info
-      BIGRAG_LOG_FORMAT: json
-      BIGRAG_UPLOAD_DIR: /data/uploads
-    depends_on:
-      bigrag-api:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "python -c 'import os, sys, redis; client = redis.Redis.from_url(os.environ.get(\"BIGRAG_REDIS_URL\", \"redis://redis:6379/0\")); key = os.environ.get(\"BIGRAG_WORKER_HEALTHCHECK_KEY\", \"bigrag:dramatiq:worker:heartbeat\"); sys.exit(0 if client.ttl(key) > 0 else 1)'",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
-
-  bigrag-ui:
-    image: yoginth/bigrag-ui:<release-tag>
-    ports:
-      - "3000:3000"
-    environment:
-      BIGRAG_URL: https://api.example.com
-    depends_on:
-      bigrag-api:
-        condition: service_healthy
-
-  postgres:
-    image: postgres:17
-    environment:
-      POSTGRES_USER: bigrag
-      POSTGRES_PASSWORD: strongpassword
-      POSTGRES_DB: bigrag
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    deploy:
-      resources:
-        limits:
-          memory: 1g
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U bigrag"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-    command:
-      - sh
-      - -c
-      - |
-        exec redis-server --appendonly yes --maxmemory 1gb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
-    volumes:
-      - redis_data:/data
-    deploy:
-      resources:
-        limits:
-          memory: 1536m
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-volumes:
-  bigrag_data:
-  postgres_data:
-  redis_data:
+```txt title="Caddyfile"
+rag.example.com {
+  reverse_proxy 127.0.0.1:4000 {
+    flush_interval -1
+  }
+}
 ```
 
-Set `REDIS_PASSWORD` and a matching `BIGRAG_REDIS_URL` in the Compose environment. If the password contains `@`, `:`, `/`, `?`, `#`, or other URL-reserved characters, URL-encode it in `BIGRAG_REDIS_URL`.
+Then set `trusted_proxies` to the proxy's address range, such as `["127.0.0.1/32"]`. bigRAG then reads the client address from `X-Forwarded-For` for the access log, the audit log and sign-in rate limits. Without it, every request seems to come from the proxy.
 
-## Recommended Settings
+## Keys
+
+| Key | Make it with | If you lose it |
+| --- | --- | --- |
+| `BIGRAG_SECRET_KEY` | `openssl rand -hex 64` | Set a new one. Only the setup code changes. |
+| `BIGRAG_SECRETS_KEY` | `openssl rand -base64 32` | Every sealed provider key, webhook secret and connector credential is lost, and bigRAG won't start against the database with another key. |
+
+See [Encryption](/docs/deployment/encryption).
+
+## Postgres
+
+bigRAG needs Postgres 18 (it uses `uuidv7()`) and the pgvector extension, which it creates with `CREATE EXTENSION IF NOT EXISTS vector` on first start. On a managed database, enable pgvector, or connect as a role allowed to create it. The `pgvector/pgvector:1.0.0-pg18-trixie` image has it.
+
+The schema is created and kept up to date by bigRAG itself when it starts. There is no separate migration step.
+
+Postgres holds everything that matters: accounts, keys, collections, documents, chunks and their embeddings, the queues and the logs. A collection's chunks live in its own table, `chunks_<collection id>`, with an HNSW index on the embeddings. Size memory so the HNSW indexes of your busy collections fit in it.
+
+## Backups
+
+Back up Postgres with your usual tools, such as `pg_dump` or your provider's snapshots. Keep `BIGRAG_SECRETS_KEY` beside the backups: a restore without it can't open sealed secrets.
 
 ```bash
-# Mode
-BIGRAG_ENV=prod                     # refuses to boot with insecure defaults
-
-# Sessions
-BIGRAG_SESSION_COOKIE_SECURE=true   # HTTPS-only
-BIGRAG_SESSION_COOKIE_SAMESITE=lax      # use none when API and admin UI are cross-site
-BIGRAG_CORS_ORIGINS=["https://admin.example.com"]
-BIGRAG_TRUSTED_PROXIES=["10.0.0.0/8"]  # your reverse-proxy/load-balancer CIDRs
-
-# Logs
-BIGRAG_LOG_LEVEL=info
-BIGRAG_LOG_FORMAT=json
-
-# Auth is admin accounts + minted bigrag_sk_ keys.
-# Bootstrap with POST /v1/auth/setup, then mint service keys at /v1/admin/api-keys.
-
-# Infrastructure
-BIGRAG_DATABASE_URL=postgres://user:pass@host:5432/bigrag?sslmode=require
-REDIS_PASSWORD=<strong Redis password>
-BIGRAG_REDIS_URL=redis://:<url-encoded Redis password>@redis:6379/0
-BIGRAG_MASTER_KEY=<generated Fernet key>
-BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD=true  # required when the API image binds 0.0.0.0 in prod
-
-# Performance
-BIGRAG_WORKERS=8                    # Match CPU cores
-BIGRAG_DB_POOL_MAX=100              # Increase for high concurrency
-BIGRAG_EMBEDDING_CONCURRENCY=16     # Parallel embedding requests
-
-# Worker command
-bigrag-worker --processes 1 --threads 8
-
-# Storage
-BIGRAG_UPLOAD_DIR=/data/uploads
+docker compose exec -T postgres pg_dump -U bigrag -Fc bigrag > bigrag.dump
 ```
 
-<Callout type="warn">
-  Never commit secrets (API keys or database passwords) to version control. Use a `.env` file, Docker secrets, or a secrets manager like AWS Secrets Manager or HashiCorp Vault.
-</Callout>
+The upload volume, or the S3 staging bucket, holds files waiting to be ingested. A staged file is deleted once its document is `ready` or `failed`, and a daily cleanup removes any left behind. Losing the staging area loses only documents still in the queue.
 
-## Storage
+## Health
 
-Active ingestion files are staged on the local filesystem:
+| Route | Use it for |
+| --- | --- |
+| `GET /up` | Liveness. `204` when bigRAG reaches Postgres. The image's `HEALTHCHECK` and Railway use it. |
+| `GET /health` | `200` while the process serves HTTP, with the version. |
+| `GET /health/ready` | Readiness. `503` with the failing part when Postgres, pgvector, docling-serve or the embedding provider is down. |
 
-```toml
-upload_dir = "./data/uploads"
-```
+See [Health](/docs/api-reference/health). Logs are JSON when output isn't a terminal; set `BIGRAG_LOG=debug` for more.
 
-## Logging
+## Settings worth reviewing
 
-API and worker logs are emitted through `structlog` with stable event names and key-value fields.
+Under **Settings**, or [`PUT /v1/admin/settings`](/docs/api-reference/instance-settings):
 
-**What's logged:**
+- **Security**: `cors_origins`, `trusted_proxies`, the session cookie settings, and the outbound URL allow lists for embedding and chat base URLs. Private and loopback addresses are refused unless you allow them, which keeps provider URLs and webhooks from reaching your internal network.
+- **Ingestion**: upload size limits, `conversion_timeout`, `conversion_ocr_enabled`.
+- **Queue**: `queue_max_depth`.
+- **Retention**: query logs, access logs and webhook deliveries are kept 90 days by default; the leader deletes older rows daily.
 
-- Request activity: method, path, sanitized query params, selected request headers, client IP, route, endpoint/action context, status, `first_byte_ms`, and total `elapsed_ms` — in JSON and `debug` request logs.
-- Vector-store, webhook, and auth activity.
-- Worker output: Dramatiq process label and PID (e.g. `worker=worker-1 pid=12345`) so concurrent output can be traced back to the active process.
-- Ingestion and RAG reads as concise one-line progress messages.
-- Every HTTP response includes `X-Request-ID`. If a client sends that header, bigRAG preserves it; otherwise the API generates one and includes it in request JSON logs and access-log rows.
+Every setting is listed under [Configuration](/docs/getting-started/configuration#runtime-settings).
 
-**What's redacted:**
+## Accounts
 
-- Raw request bodies, prompts, document content, cookies, authorization headers, and secret-like query params.
-- URL-valued headers such as `Referer` are logged without URL userinfo, with secret-like query params and fragments stripped.
-- Secrets are redacted before log rendering.
+- Give each person their own account under **Users**. Make only the people who manage the instance admins.
+- Give each client its own API key, with only the scopes it needs. Pin keys that serve one collection or one tenant. See [Tenants](/docs/concepts/tenants).
+- If no admin can sign in, reset a password where bigRAG runs: `bigrag reset-password <email>` asks for the new one, or reads it from stdin.
 
-**Format and level notes:**
+## Upgrades
 
-- Text logs use colored output with fixed columns for time, level, logger, event, and fields. Control characters in event and field values are escaped before writing to stdout, so request paths and headers cannot emit terminal control sequences.
-- Dependency loggers (Dramatiq, Alembic, OpenAI, Uvicorn access, HTTPX, Turbopuffer) are kept at warning level so local terminals show bigRAG actions instead of library startup chatter.
-- Text logs at `info` render each API request as one concise method/path/status/latency line. Internal chunk, cache, provider, job, request, and document identifiers stay out of the default text terminal stream.
-- Set `BIGRAG_LOG_FORMAT=json` when Docker, Railway, Fluent Bit, or another log shipper will parse stdout.
-- Use `BIGRAG_LOG_LEVEL=debug` only for short-lived diagnostics.
-
-## Basic operations checklist
-
-Use this quick path before deeper debugging:
-
-1. `GET /health` — confirms the API process is alive.
-2. `GET /health/ready` — confirms Postgres, Redis, Turbopuffer search, and the embedding provider are reachable. Dependency errors are category labels such as `timeout`, `unreachable`, `auth_failed`, `misconfigured`, or `unknown`.
-3. `GET /v1/stats` — confirms document counts, queue depth, queue health, and the latest `bigrag-worker` heartbeat.
-4. The admin UI Health tab shows the same dependency and queue state without opening logs.
-5. If documents stop moving, check worker logs, then inspect `queue_health`, `workers.status`, `dead_lettered`, `retrying`, and `stale_processing`.
-
-## Troubleshooting
-
-<Accordions type="single">
-
-<Accordion title="Connection refused on startup">
-
-Ensure all infrastructure services are running and healthy:
+Pull the new image and restart:
 
 ```bash
-docker exec bigrag-postgres pg_isready -U bigrag
-docker exec bigrag-redis redis-cli ping
+docker compose pull bigrag
+docker compose up -d
 ```
 
-The worker container healthcheck reads the worker heartbeat from Redis rather than calling the API HTTP server. If you split workers by queue, set `BIGRAG_WORKER_HEALTHCHECK_KEY` to the matching queue heartbeat key, such as `bigrag:dramatiq:worker:heartbeat:webhooks`.
+bigRAG applies schema changes when it starts. On shutdown it stops taking requests, finishes what it can within 25 seconds, and hands documents it was still ingesting back to the queue. Read the release notes before a major version.
 
-</Accordion>
+## Scaling
 
-<Accordion title="Documents stuck in 'pending'">
-
-- Verify Redis is running and accessible.
-- Verify the `bigrag-worker` process is running.
-- Check worker logs for ingestion or connector actor errors.
-- Check `/v1/stats` for worker heartbeat and queue depth.
-
-</Accordion>
-
-<Accordion title="Worker-dependent actions are disabled in the admin UI">
-
-Uploads, webhook deliveries, and S3 sync all depend on `bigrag-worker`. If the admin UI shows `bigrag-worker is offline`, start or restart the worker service, then confirm `/v1/stats` reports `"workers": { "online": true }` with a recent `heartbeat_at`.
-
-</Accordion>
-
-<Accordion title="Dimension mismatch on query">
-
-The query embedding dimension doesn't match the collection's configured dimension. Ensure you're querying with the same embedding model.
-
-</Accordion>
-
-<Accordion title="File upload returns 413">
-
-File exceeds the max upload size. Increase `BIGRAG_MAX_UPLOAD_SIZE_MB`.
-
-</Accordion>
-
-<Accordion title="/health/ready returns 503 but services are running">
-
-The readiness endpoint also checks Turbopuffer and the embedding provider. Check `/health` first to confirm the server itself is running, then save Turbopuffer settings in the admin UI and create a collection with a valid embedding key.
-
-</Accordion>
-
-<Accordion title="Document uploads fail with embedding errors">
-
-Ensure the collection has a valid `embedding_api_key` set. You can provide it when creating the collection or set `BIGRAG_EMBEDDING_API_KEY` as a server-wide default.
-
-</Accordion>
-
-<Accordion title="Slow embedding performance">
-
-- Increase `BIGRAG_INGESTION_BATCH_SIZE` for better throughput.
-- Increase `BIGRAG_EMBEDDING_CONCURRENCY` for more parallelism.
-
-</Accordion>
-
-</Accordions>
+To ingest faster, raise `BIGRAG_WORKERS` or add `bigrag worker` processes. See [Scaling](/docs/deployment/scaling).

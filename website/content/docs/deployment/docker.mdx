@@ -1,227 +1,121 @@
 ---
 title: Docker
-description: Deploy bigRAG with Docker Compose.
+description: Run bigRAG with Docker Compose, or run the yoginth/bigrag image next to your own Postgres and docling-serve.
 ---
 
-import { Steps, Step } from "fumadocs-ui/components/steps";
-import { Callout } from "fumadocs-ui/components/callout";
+bigRAG ships as one image, `yoginth/bigrag`. It holds the `bigrag` binary and the built admin UI. It needs Postgres 18 with pgvector and docling-serve beside it.
 
-## Quick Start
+## The image
 
-<Steps>
-<Step>
-### Pull the images
+| Tag | What it is |
+| --- | --- |
+| `latest` | The newest build of `main` that passed CI. |
+| `1.2.3`, `1.2` | A release, from a `v1.2.3` tag. |
+| a commit SHA | The build of that commit. |
 
-```bash
-docker pull yoginth/bigrag-api:latest
-docker pull yoginth/bigrag-ui:latest
-```
-</Step>
-<Step>
-### Start the stack
+Images are built for `linux/amd64` and `linux/arm64`. Pin a release tag in production.
 
-```bash
-BIGRAG_API_IMAGE=yoginth/bigrag-api:latest \
-BIGRAG_UI_IMAGE=yoginth/bigrag-ui:latest \
-docker compose up -d --no-build
-```
+Inside the image:
 
-Starts the bigRAG API, worker, admin UI, Postgres, and Redis. Turbopuffer runs as the managed vector, keyword, and hybrid search backend.
-</Step>
-<Step>
-### Verify
+| Path or setting | Value |
+| --- | --- |
+| Binary | `/bigrag/bin/bigrag`, on `PATH` |
+| Admin UI | `/bigrag/web` (`BIGRAG_WEB_DIR`) |
+| Upload staging | `/bigrag/data/uploads` (`BIGRAG_UPLOAD_DIR`), owned by user 1000 |
+| User | `1000:1000` |
+| Port | `4000` (`PORT`) |
+| Command | `serve`; use `worker` for a worker-only container |
+| Health check | `bigrag healthcheck`, which calls `/up`, every 30 seconds |
 
-```bash
-curl http://localhost:4000/health
-```
-</Step>
-</Steps>
+The base is `debian:trixie-slim`. The image runs no shell entrypoint and no migration step: `bigrag serve` and `bigrag worker` create or update the schema when they start.
 
 ## Docker Compose
 
-The default `docker-compose.yml` runs the API, worker, admin UI, Postgres, and Redis. Turbopuffer is configured from the admin UI and stored in Postgres; it does not run as a local Compose service.
+The repository's `docker-compose.yml` runs the whole stack:
 
-- When hacking from a checkout, plain `docker compose up -d` builds local API and UI images.
-- When deploying published images, set the image variables shown above and use `--no-build`.
+| Service | Image | Notes |
+| --- | --- | --- |
+| `bigrag` | `${BIGRAG_IMAGE:-bigrag:local}`, built from the `Dockerfile` | `serve`, published on `127.0.0.1:${BIGRAG_PORT:-4000}` |
+| `bigrag-worker` | same | `worker`, only with `--profile worker` |
+| `postgres` | `pgvector/pgvector:1.0.0-pg18-trixie` | volume `postgres` |
+| `docling` | `quay.io/docling-project/docling-serve-cpu:v1.43.0` | private, port 5001 |
 
-```yaml
-services:
-  bigrag-api:
-    image: yoginth/bigrag-api:latest
-    ports:
-      - "4000:4000"
-    volumes:
-      - bigrag_data:/data
-    environment:
-      BIGRAG_ENV: "${BIGRAG_ENV:-dev}"
-      BIGRAG_DATABASE_URL: postgres://bigrag:bigrag@postgres:5432/bigrag?sslmode=disable
-      BIGRAG_REDIS_URL: "${BIGRAG_REDIS_URL:-redis://redis:6379/0}"
-      BIGRAG_MASTER_KEY: "${BIGRAG_MASTER_KEY:-}"
-      BIGRAG_MASTER_KEY_PREVIOUS: '${BIGRAG_MASTER_KEY_PREVIOUS:-[]}'
-      BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD: "${BIGRAG_ALLOW_PUBLIC_BIND_IN_PROD:-false}"
-      BIGRAG_SESSION_COOKIE_SECURE: "${BIGRAG_SESSION_COOKIE_SECURE:-false}"
-      BIGRAG_SESSION_COOKIE_SAMESITE: "${BIGRAG_SESSION_COOKIE_SAMESITE:-lax}"
-      BIGRAG_SESSION_COOKIE_DOMAIN: "${BIGRAG_SESSION_COOKIE_DOMAIN:-}"
-      BIGRAG_CORS_ORIGINS: '${BIGRAG_CORS_ORIGINS:-["http://localhost:3000"]}'
-      BIGRAG_TRUSTED_PROXIES: '${BIGRAG_TRUSTED_PROXIES:-[]}'
-      BIGRAG_UPLOAD_DIR: /data/uploads
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+`bigrag` starts once Postgres and docling-serve are healthy. Uploads wait in the `uploads` volume, which `bigrag-worker` shares.
 
-  bigrag-worker:
-    image: yoginth/bigrag-api:latest
-    command: ["bigrag-worker", "--processes", "${BIGRAG_WORKER_PROCESSES:-5}", "--threads", "${BIGRAG_WORKER_THREADS:-8}"]
-    volumes:
-      - bigrag_data:/data
-    environment:
-      BIGRAG_ENV: "${BIGRAG_ENV:-dev}"
-      BIGRAG_DATABASE_URL: postgres://bigrag:bigrag@postgres:5432/bigrag?sslmode=disable
-      BIGRAG_REDIS_URL: "${BIGRAG_REDIS_URL:-redis://redis:6379/0}"
-      BIGRAG_UPLOAD_DIR: /data/uploads
-      BIGRAG_MASTER_KEY: "${BIGRAG_MASTER_KEY:-}"
-      BIGRAG_MASTER_KEY_PREVIOUS: '${BIGRAG_MASTER_KEY_PREVIOUS:-[]}'
-      BIGRAG_SESSION_COOKIE_SECURE: "${BIGRAG_SESSION_COOKIE_SECURE:-false}"
-      BIGRAG_SESSION_COOKIE_SAMESITE: "${BIGRAG_SESSION_COOKIE_SAMESITE:-lax}"
-      BIGRAG_SESSION_COOKIE_DOMAIN: "${BIGRAG_SESSION_COOKIE_DOMAIN:-}"
-      BIGRAG_CORS_ORIGINS: '${BIGRAG_CORS_ORIGINS:-["http://localhost:3000"]}'
-      BIGRAG_TRUSTED_PROXIES: '${BIGRAG_TRUSTED_PROXIES:-[]}'
-      BIGRAG_WORKER_HEALTHCHECK_KEY: "${BIGRAG_WORKER_HEALTHCHECK_KEY:-bigrag:dramatiq:worker:heartbeat}"
-    depends_on:
-      bigrag-api:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "python -c 'import os, sys, redis; client = redis.Redis.from_url(os.environ.get(\"BIGRAG_REDIS_URL\", \"redis://redis:6379/0\")); key = os.environ.get(\"BIGRAG_WORKER_HEALTHCHECK_KEY\", \"bigrag:dramatiq:worker:heartbeat\"); sys.exit(0 if client.ttl(key) > 0 else 1)'",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
-
-  bigrag-ui:
-    image: yoginth/bigrag-ui:latest
-    ports:
-      - "3000:3000"
-    environment:
-      BIGRAG_URL: http://localhost:4000
-    depends_on:
-      bigrag-api:
-        condition: service_healthy
-
-  postgres:
-    image: postgres:17
-    environment:
-      POSTGRES_USER: bigrag
-      POSTGRES_PASSWORD: bigrag
-      POSTGRES_DB: bigrag
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U bigrag"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    environment:
-      REDIS_PASSWORD: "${REDIS_PASSWORD:-}"
-    command:
-      - sh
-      - -c
-      - |
-        if [ -n "$$REDIS_PASSWORD" ]; then
-          exec redis-server --appendonly yes --maxmemory 1gb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
-        fi
-        exec redis-server --appendonly yes --maxmemory 1gb --maxmemory-policy noeviction
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$${REDIS_PASSWORD}\" ]; then redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping; else redis-cli ping; fi"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-volumes:
-  bigrag_data:
-  postgres_data:
-  redis_data:
-```
-
-## Admin UI Image
-
-The admin UI is a static Vite app served by Nginx. Build it from the repository root:
+### Start it
 
 ```bash
-docker build -f app/Dockerfile -t bigrag-ui .
+cp .env.example .env
+sed -i.bak "s|^BIGRAG_SECRET_KEY=.*|BIGRAG_SECRET_KEY=$(openssl rand -hex 64)|; s|^BIGRAG_SECRETS_KEY=.*|BIGRAG_SECRETS_KEY=$(openssl rand -base64 32)|" .env
+docker compose up -d
+docker compose exec bigrag bigrag setup-code
 ```
 
-Run it with the API URL and matching backend CORS origin:
+Compose refuses to start if `BIGRAG_SECRET_KEY` or `BIGRAG_SECRETS_KEY` is missing from `.env`.
+
+### What `.env` sets
+
+Compose passes these to `bigrag` from `.env`:
+
+| Variable | Default in Compose |
+| --- | --- |
+| `BIGRAG_URL` | `http://localhost:${BIGRAG_PORT:-4000}` |
+| `BIGRAG_SECRET_KEY`, `BIGRAG_SECRETS_KEY` | required |
+| `BIGRAG_DATABASE_URL` | built from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` (all `bigrag`) |
+| `BIGRAG_DOCLING_URL` | `http://docling:5001` |
+| `BIGRAG_UPLOAD_DIR` | `/bigrag/data/uploads` |
+| `BIGRAG_WEB_DIR` | `/bigrag/web` |
+| `PORT` | `4000` |
+
+Any other variable in `.env`, such as `BIGRAG_EMBEDDING_API_KEY`, `BIGRAG_STORAGE_S3_BUCKET` or `BIGRAG_WORKERS`, reaches the container too. See [Configuration](/docs/getting-started/configuration).
+
+Set `BIGRAG_URL` to the address people use. Behind a proxy on `https://rag.example.com`, set exactly that.
+
+### Use the published image
+
+Compose builds the image from the checkout by default. To run a published one:
 
 ```bash
-docker run --rm -p 3000:3000 \
-  -e BIGRAG_URL=http://localhost:4000 \
-  bigrag-ui
+echo "BIGRAG_IMAGE=yoginth/bigrag:latest" >> .env
+docker compose pull bigrag
+docker compose up -d
 ```
 
-Set `BIGRAG_CORS_ORIGINS='["http://localhost:3000"]'` on the API when running the UI locally. In production, set the exact public admin UI origin and use secure cookies.
-
-## Image split
-
-- `bigrag-api` — backend API and the `bigrag-worker` entrypoint.
-- `bigrag-ui` — static admin UI served by Nginx.
-
-Scale the worker with more `bigrag-worker` containers from the `bigrag-api` image. A separate `bigrag-worker` image is only useful if you intentionally split backend dependencies later.
-
-## Service Ports
-
-| Service | Default Port |
-|---------|-------------|
-| bigRAG API | 4000 |
-| PostgreSQL | 5432 |
-| Redis | 6379 |
-
-## Health Checks
-
-bigRAG exposes two health endpoints:
-
-| Endpoint | Purpose | Notes |
-|----------|---------|-------|
-| `/health` | Liveness check | Always returns `200` if the server is running |
-| `/health/ready` | Readiness check | Returns `503` if Postgres, Redis, Turbopuffer, or the embedding provider is unreachable |
+### Separate workers
 
 ```bash
-# Quick liveness check
-curl http://localhost:4000/health
-
-# Full readiness (checks all dependencies)
-curl http://localhost:4000/health/ready
-
-# Infrastructure services
-docker exec bigrag-postgres pg_isready -U bigrag
-docker exec bigrag-redis redis-cli ping
+docker compose --profile worker up -d
 ```
 
-The worker container healthcheck reads the worker heartbeat from Redis rather than calling the API HTTP server. If you split workers by queue, set `BIGRAG_WORKER_HEALTHCHECK_KEY` to the matching queue heartbeat key, such as `bigrag:dramatiq:worker:heartbeat:webhooks`.
+This adds `bigrag-worker`, which ingests, delivers webhooks and syncs connectors without serving HTTP. Scale it with `docker compose --profile worker up -d --scale bigrag-worker=3`. See [Scaling](/docs/deployment/scaling).
 
-<Callout type="warn">
-  `/health/ready` also validates the embedding provider. If no collection has an `embedding_api_key` configured, it returns `503`. Use `/health` if you just need to check the server is running.
-</Callout>
+### Day to day
 
-## Startup Troubleshooting
+```bash
+docker compose logs -f bigrag
+docker compose exec bigrag bigrag setup-code
+docker compose exec bigrag bigrag reset-password admin@example.com
+docker compose pull && docker compose up -d
+docker compose down
+```
 
-If the API exits with `ImportError: Can't find Python file .../site-packages/alembic/env.py`, rebuild or pull a current API image. The container must include the bundled Alembic environment so startup migrations can run before FastAPI begins serving traffic.
+`docker compose down` keeps the `postgres` and `uploads` volumes. `docker compose down -v` deletes them, and with them every account, collection and chunk.
+
+## Without Compose
+
+Run the image against your own Postgres and docling-serve:
+
+```bash
+docker run -d --name bigrag -p 4000:4000 \
+  -e BIGRAG_URL=https://rag.example.com \
+  -e BIGRAG_SECRET_KEY="$(openssl rand -hex 64)" \
+  -e BIGRAG_SECRETS_KEY="$(openssl rand -base64 32)" \
+  -e BIGRAG_DATABASE_URL="postgres://bigrag:...@db.example.com:5432/bigrag?sslmode=require" \
+  -e BIGRAG_DOCLING_URL=http://docling.internal:5001 \
+  -v bigrag-uploads:/bigrag/data/uploads \
+  yoginth/bigrag:latest
+```
+
+Keep the two keys you generate: the setup code comes from the first, and every sealed secret depends on the second. Postgres must allow `CREATE EXTENSION vector`, or have it created already.
+
+docling-serve converts PDF, Office files, HTML and images. Its CPU image works anywhere; on a machine with a GPU, use the matching docling-serve image for faster conversion. Plain text, Markdown, CSV, TSV, JSON and XML are read by bigRAG itself.
