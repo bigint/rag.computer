@@ -20,7 +20,8 @@ Coding conventions are in **[STYLEGUIDE.md](./STYLEGUIDE.md)**. Follow them.
 Don't write comments in code: no `//`, `/* */`, doc comments, JSDoc, Python docstrings, SQL `--` or `COMMENT ON`,
 HTML, CSS or MDX comments. Names carry the meaning; surprising invariants go in the commit message or PR description.
 The only exceptions are tool pragmas: `//go:embed`, `//go:build`, `//nolint:…`, `# shellcheck …`, `// biome-ignore …`,
-`// @ts-…`, `# noqa`, `# type: ignore` and the like.
+`// @ts-…`, `# noqa`, `# type: ignore`, the `# v1.2.3` after a pinned GitHub Action (Dependabot updates it) and the
+like.
 
 If you want to explain code, rename or restructure it instead.
 
@@ -56,9 +57,10 @@ package published in the last week. Wait, or add it to `minimumReleaseAgeExclude
 ## Verification
 
 `bin/ci` is the gate, and CI runs exactly it: shellcheck, gofmt, `go mod tidy -diff`, `go vet`, `go test`,
-govulncheck, the web types check, then lint, dead code, types and build for `web/`, `website/` and the TypeScript SDK,
-and ruff for the Python SDK when `uv` is installed. Run `bin/setup` once first. While iterating, run the package's own
-commands (`go build ./server/... && go vet ./server/...`, `pnpm --dir web lint`).
+govulncheck, the web types check, then `pnpm audit` for `web/` and `website/`, dead code for `web/`, lint, types and
+build for `web/`, `website/` and the TypeScript SDK, and ruff for the Python SDK when `uv` is installed. Run
+`bin/setup` once first. While iterating, run the package's own commands (`go build ./server/... && go vet ./server/...`,
+`pnpm --dir web lint`).
 
 Go tests are stdlib `testing`, white-box tests of pure functions; there are no end-to-end suites or coverage
 requirements. Check behaviour against a running instance (`bin/dev`). Keep `website/content/docs/development/` in

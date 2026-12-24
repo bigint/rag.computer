@@ -50,8 +50,9 @@ bin/ci
 ```
 
 `bin/ci` runs everything CI runs, and CI runs exactly `bin/ci`: shellcheck, gofmt, `go mod tidy -diff`, `go vet`,
-`go test`, govulncheck, the web types check, then lint, types and build for `web/`, `website/` and the TypeScript
-SDK, and ruff for the Python SDK. Install the pre-commit hooks once to format on commit:
+`go test`, govulncheck, the web types check, then `pnpm audit` for `web/` and `website/`, dead code for `web/`, lint,
+types and build for `web/`, `website/` and the TypeScript SDK, and ruff for the Python SDK. Install the pre-commit
+hooks once to format on commit:
 
 ```bash
 uv tool install pre-commit   # or: brew install pre-commit

@@ -21,10 +21,12 @@ It runs every step, prints each one's result and lists the failures at the end:
 | Go tests | `go test ./server/...` |
 | Go vulnerabilities | `govulncheck ./server/...`, skipped when vuln.go.dev is unreachable |
 | Web types current | `go run ./server types` must match `web/lib/api/types.ts` |
-| Admin UI | `pnpm install --frozen-lockfile`, `lint`, `knip`, `typecheck` and `build` in `web/` |
-| Docs | `pnpm install --frozen-lockfile`, `lint`, `typecheck` and `build` in `website/` |
+| Admin UI | `pnpm install --frozen-lockfile`, `pnpm audit --prod --audit-level moderate`, `lint`, `knip`, `typecheck` and `build` in `web/` |
+| Docs | `pnpm install --frozen-lockfile`, `pnpm audit --prod --audit-level moderate`, `lint`, `typecheck` and `build` in `website/` |
 | TypeScript SDK | install, `biome check`, typecheck and build of `@bigrag/client` |
 | Python SDK | `ruff check` and `ruff format --check` on `sdks/python/src`, skipped without `uv` |
+
+`knip` starts from the files in `web/routes/`, so it fails on any component, helper or export that no page reaches.
 
 ## While you work
 
@@ -34,7 +36,7 @@ Run the part you changed instead of the whole gate:
 | --- | --- |
 | `server/` | `gofmt -l server`, `go build ./server/... && go vet ./server/...`, `go test ./server/<package>/...` |
 | `server/model/` | `go run ./server types > web/lib/api/types.ts` |
-| `web/` | `pnpm --dir web lint`, `pnpm --dir web typecheck` |
+| `web/` | `pnpm --dir web lint`, `pnpm --dir web knip`, `pnpm --dir web typecheck` |
 | `website/` | `pnpm --dir website lint`, `pnpm --dir website typecheck`, `pnpm --dir website build` |
 | `sdks/typescript/` | `pnpm exec biome check .`, `pnpm --filter @bigrag/client typecheck` |
 | `sdks/python/` | `uv run --project sdks/python --with ruff ruff check sdks/python/src` |

@@ -3,6 +3,10 @@ title: Dependency updates
 description: How bigRAG's Go modules and npm packages are updated.
 ---
 
+## Automatic updates
+
+Dependabot (`.github/dependabot.yml`) checks every week for new Go modules, npm packages, Python packages, GitHub Actions and `Dockerfile` base images. Minor and patch updates to modules, packages and actions are grouped into one pull request per ecosystem; a major update comes on its own. npm updates wait 7 days, like `minimumReleaseAge` below.
+
 ## Go modules
 
 `go.mod` and `go.sum` are at the repository root. Update a module with `go get <module>@<version>`, then run `go mod tidy`. `bin/ci` fails when `go mod tidy -diff` would change anything, and runs `govulncheck` over the server.
@@ -23,12 +27,18 @@ Each `pnpm-workspace.yaml` waits until a release is at least 7 days old:
 minimumReleaseAge: 10080
 ```
 
-pnpm counts it in minutes. If you need a package published in the last week, wait, or add it to `minimumReleaseAgeExclude` in that project's `pnpm-workspace.yaml`. Update a project with `pnpm --dir <project> update --latest`.
+pnpm counts it in minutes. If you need a package published in the last week, wait, or add it to `minimumReleaseAgeExclude` in that project's `pnpm-workspace.yaml`. Update a project with `pnpm --dir <project> update --latest`. `bin/ci` runs `pnpm audit` over the runtime packages of `web/` and `website/`, and fails on a moderate or worse vulnerability.
+
+The `packageManager` field pins the pnpm version in the `package.json` at the root, in `web/` and in `website/`. Change all three together.
 
 ## Python SDK
 
 The Python SDK in `sdks/python/` locks with uv. Update it with `uv lock --upgrade` in that folder.
 
+## GitHub Actions
+
+Workflows pin each action to a commit, with its version after it: `actions/checkout@<commit> # v7.0.1`. Dependabot updates both.
+
 ## Images
 
-`docker-compose.yml`, `bin/dev` and the Railway template pin `pgvector/pgvector` and `docling-serve-cpu` versions, and the `Dockerfile` pins its base images by digest. Change them together.
+`docker-compose.yml`, `bin/dev` and the Railway template pin `pgvector/pgvector` and `docling-serve-cpu` versions, which Dependabot doesn't update. Change them together. The `Dockerfile` pins its base images by digest, and Dependabot updates those.

@@ -40,12 +40,14 @@ fi
 step "Server: web types are current" 'out="$(mktemp)" && go run ./server types > "$out" && diff -u web/lib/api/types.ts "$out"; status=$?; rm -f "$out"; exit $status'
 
 step "Web: install" "cd web && pnpm install --frozen-lockfile"
+step "Web: audit" "cd web && pnpm audit --prod --audit-level moderate"
 step "Web: lint" "cd web && pnpm lint"
 step "Web: dead code" "cd web && pnpm knip"
 step "Web: types" "cd web && pnpm typecheck"
 step "Web: build" "cd web && pnpm build"
 
 step "Docs: install" "cd website && pnpm install --frozen-lockfile"
+step "Docs: audit" "cd website && pnpm audit --prod --audit-level moderate"
 step "Docs: lint" "cd website && pnpm lint"
 step "Docs: types" "cd website && pnpm typecheck"
 step "Docs: build" "cd website && pnpm build"
