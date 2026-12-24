@@ -66,34 +66,6 @@ export const PageTitle = ({
   );
 };
 
-export const Section = (
-  props: Omit<React.ComponentProps<"section">, "className">
-) => {
-  return <section {...props} className="flex flex-col gap-2.5" />;
-};
-
-export const SectionHeader = ({ children }: { children: React.ReactNode }) => {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      {children}
-    </div>
-  );
-};
-
-export const SectionTitle = ({
-  id,
-  children
-}: {
-  id: string;
-  children: React.ReactNode;
-}) => {
-  return (
-    <h2 id={id} className="text-sm font-semibold">
-      {children}
-    </h2>
-  );
-};
-
 export const Badge = ({
   tone,
   mono,

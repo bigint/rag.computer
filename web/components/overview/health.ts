@@ -11,7 +11,7 @@ const WHY: Record<string, string> = {
   unknown: "It failed for an unknown reason."
 };
 
-export const whyOf = (error: string | undefined): string =>
+const whyOf = (error: string | undefined): string =>
   WHY[error ?? "unknown"] ?? WHY.unknown ?? "";
 
 const ok: Look = { tone: "ok", icon: "check", label: "Healthy" };

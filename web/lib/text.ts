@@ -23,12 +23,3 @@ export const sentenceCase = (text: string): string => {
 
 export const versionLabel = (version: string): string =>
   /^\d/.test(version) ? `v${version}` : version;
-
-export const fnv1a = (text: string): string => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-};

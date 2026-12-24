@@ -5,7 +5,7 @@ type Counts = { [key in string]: number };
 
 const count = (counts: Counts, key: string) => counts[key] ?? 0;
 
-export const statusSentence = (counts: Counts): string => {
+const statusSentence = (counts: Counts): string => {
   const parts = [
     ["ready", "ready"],
     ["processing", "processing"],

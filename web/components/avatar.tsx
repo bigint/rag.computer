@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Icon } from "@/components/icon";
 import { cx } from "@/lib/cx";
 
 const initials = (name: string): string => {
@@ -20,7 +19,7 @@ const avatarClass = (small = false): string => {
   return cx(
     "relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full text-xs font-semibold",
     "bg-accent-soft text-accent-strong",
-    small ? "size-6 icons:size-3.5" : "size-8"
+    small ? "size-6" : "size-8"
   );
 };
 
@@ -77,21 +76,4 @@ export const Avatar = ({
       )}
     </span>
   );
-};
-
-export const ActorAvatar = ({
-  actor,
-  email
-}: {
-  actor: string | null | undefined;
-  email?: string | null;
-}) => {
-  if (actor == null) {
-    return (
-      <span className={avatarClass(true)} aria-hidden="true">
-        <Icon name="logo" size={14} />
-      </span>
-    );
-  }
-  return <Avatar name={actor} email={email ?? undefined} small />;
 };

@@ -1,7 +1,6 @@
 import { clock, clockUtc, sameDay, shortDate, weekday } from "@/lib/time";
 
 export type Range = "1h" | "6h" | "24h" | "7d" | "30d";
-export const RANGES: Range[] = ["1h", "6h", "24h", "7d", "30d"];
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -15,24 +14,12 @@ export const RANGE_MS: Record<Range, number> = {
   "30d": 30 * DAY
 };
 
-export const RANGE_NOTE: Record<Range, string> = {
-  "1h": "Last hour, one point every 30 s",
-  "6h": "Last 6 hours, one point every 3 min",
-  "24h": "Last 24 hours, one point every 12 min",
-  "7d": "Last 7 days, hourly",
-  "30d": "Last 30 days, one point every 6 hours"
-};
-
 export const RANGE_WORDS: Record<Range, string> = {
   "1h": "last hour",
   "6h": "last 6 hours",
   "24h": "last 24 hours",
   "7d": "last 7 days",
   "30d": "last 30 days"
-};
-
-export const isRange = (value: unknown): value is Range => {
-  return typeof value === "string" && (RANGES as string[]).includes(value);
 };
 
 export type Unit =
@@ -249,44 +236,8 @@ export const readoutTime = (t: number, range: Range): string => {
     : `${weekday(d)} ${clockUtc(d)}`;
 };
 
-export type Better = "up" | "down" | "none";
 export type DeltaTone = "good" | "bad" | "flat";
 export type Delta = {
   text: string;
   tone: DeltaTone;
-};
-
-export const deltaOf = (
-  value: number | null | undefined,
-  previous: number | null | undefined,
-  {
-    unit,
-    better = "none",
-    relative = false
-  }: { unit: Unit; better?: Better; relative?: boolean }
-): Delta | undefined => {
-  if (value == null || previous == null) return undefined;
-  if (!Number.isFinite(value) || !Number.isFinite(previous)) return undefined;
-  const diff = value - previous;
-  const sign = diff < 0 ? "−" : "+";
-  let size: string;
-  if (relative) {
-    if (previous === 0) return undefined;
-    const share = Math.round((Math.abs(diff) / Math.abs(previous)) * 100);
-    size = share === 0 ? "" : `${share}%`;
-  } else if (unit === "percent") {
-    const points = trim(Math.abs(diff).toFixed(Math.abs(diff) < 10 ? 1 : 0));
-    size = Number(points) === 0 ? "" : `${points} pt`;
-  } else {
-    const shown = formatValue(Math.abs(diff), unit);
-    size = shown === formatValue(0, unit) ? "" : shown;
-  }
-  if (!size) return { text: "flat", tone: "flat" };
-  const tone: DeltaTone =
-    better === "none"
-      ? "flat"
-      : diff > 0 === (better === "up")
-        ? "good"
-        : "bad";
-  return { text: `${sign}${size}`, tone };
 };

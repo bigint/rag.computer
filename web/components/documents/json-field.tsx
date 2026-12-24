@@ -1,7 +1,7 @@
 import type { JsonValue } from "@/lib/api/types";
 import { cx } from "@/lib/cx";
 
-export type JsonObject = { [key in string]: JsonValue };
+type JsonObject = { [key in string]: JsonValue };
 
 export type ParsedJson =
   { ok: true; value: JsonObject | undefined } | { ok: false; problem: string };

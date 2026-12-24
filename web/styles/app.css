@@ -380,42 +380,6 @@
   }
 }
 
-@layer components {
-  [data-logs] {
-    [data-tone="0"] {
-      --tone: light-dark(var(--color-indigo-700), var(--color-indigo-400));
-    }
-    [data-tone="1"] {
-      --tone: light-dark(var(--color-teal-700), var(--color-teal-400));
-    }
-    [data-tone="2"] {
-      --tone: light-dark(var(--color-amber-700), var(--color-amber-400));
-    }
-    [data-tone="3"] {
-      --tone: light-dark(var(--color-rose-700), var(--color-rose-400));
-    }
-    [data-tone="4"] {
-      --tone: light-dark(var(--color-sky-700), var(--color-sky-400));
-    }
-    [data-tone="5"] {
-      --tone: light-dark(var(--color-purple-700), var(--color-purple-400));
-    }
-    [data-tone="6"] {
-      --tone: light-dark(var(--color-lime-700), var(--color-lime-400));
-    }
-    [data-tone="7"] {
-      --tone: light-dark(var(--color-orange-700), var(--color-orange-400));
-    }
-
-    mark {
-      background: light-dark(
-        var(--color-amber-200),
-        color-mix(in oklab, var(--color-amber-400) 35%, transparent)
-      );
-    }
-  }
-}
-
 @theme {
   --color-chart-1: var(--color-green-600);
   --color-chart-2: light-dark(var(--color-blue-600), var(--color-blue-500));

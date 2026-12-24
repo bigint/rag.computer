@@ -24,7 +24,7 @@ const sizes: Record<ButtonSize, string> = {
 const pressedLook =
   "aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-strong";
 
-export const buttonClass = (
+const buttonClass = (
   variant: ButtonVariant = "default",
   size: ButtonSize = "default",
   block = false,

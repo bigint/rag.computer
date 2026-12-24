@@ -29,18 +29,6 @@ export const useSearchParams = (): URLSearchParams => {
   return useMemo(() => new URLSearchParams(search), [search]);
 };
 
-export const writeSearch = (
-  edit: (params: URLSearchParams) => void,
-  push = false
-): void => {
-  const params = new URLSearchParams(window.location.search);
-  edit(params);
-  const search = params.toString();
-  const url = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
-  if (push) window.history.pushState(null, "", url);
-  else window.history.replaceState(null, "", url);
-};
-
 export const useIdParam = (): string => {
   const { id = "" } = useParams({ strict: false });
   return id.toLowerCase();

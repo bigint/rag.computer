@@ -6,8 +6,8 @@ const toDate = (time: Time): Date => {
   return time instanceof Date ? time : new Date(time);
 };
 
-export const pad = (n: number, width = 2): string => {
-  return String(n).padStart(width, "0");
+const pad = (n: number): string => {
+  return String(n).padStart(2, "0");
 };
 
 const utc = (options: Intl.DateTimeFormatOptions) =>
@@ -32,11 +32,6 @@ export const clockUtc = (time: Time): string => {
 export const clockSeconds = (time: Time): string => {
   const d = toDate(time);
   return `${clock(d)}:${pad(d.getUTCSeconds())}`;
-};
-
-export const clockMs = (time: Time): string => {
-  const d = toDate(time);
-  return `${clockSeconds(d)}.${pad(d.getUTCMilliseconds(), 3)}`;
 };
 
 export const shortDate = (time: Time): string => {

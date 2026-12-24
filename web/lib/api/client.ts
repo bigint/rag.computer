@@ -63,7 +63,7 @@ const bodyOf = async (response: Response): Promise<unknown> => {
   }
 };
 
-export const call = async <T>(
+const call = async <T>(
   method: Method,
   path: string,
   { query, body }: { query?: Query; body?: unknown } = {}

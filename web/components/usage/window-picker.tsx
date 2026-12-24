@@ -1,7 +1,7 @@
 import { Segmented, segment } from "@/components/ui/segmented";
 import { useRouter, useSearchParams } from "@/lib/navigation";
 
-export const WINDOWS = [1, 7, 30, 90, 365] as const;
+const WINDOWS = [1, 7, 30, 90, 365] as const;
 
 const label = (days: number): string => (days === 1 ? "24h" : `${days}d`);
 

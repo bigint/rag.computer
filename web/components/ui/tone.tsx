@@ -16,14 +16,6 @@ export const ink: Record<Tone, string> = {
   mute: "text-mute"
 };
 
-export const dot: Record<Tone, string> = {
-  ok: "bg-ok",
-  warn: "bg-warn",
-  bad: "bg-bad",
-  info: "bg-info",
-  mute: "bg-mute"
-};
-
 export const statusTone = (status: number): Tone => {
   if (status >= 500) return "bad";
   if (status >= 400) return "warn";

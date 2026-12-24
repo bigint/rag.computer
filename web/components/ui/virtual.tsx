@@ -86,24 +86,6 @@ export const useVirtualRows = <T,>({
 
 export type VirtualRows = ReturnType<typeof useVirtualRows>;
 
-export const useRemeasure = (list: VirtualRows, ...on: unknown[]) => {
-  const { virtualizer } = list;
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    if (!mounted.current) {
-      mounted.current = true;
-      return;
-    }
-    const atEnd = virtualizer.isAtEnd(4);
-    const top = virtualizer.getVirtualItemForOffset(
-      virtualizer.scrollOffset ?? 0
-    );
-    virtualizer.measure();
-    if (atEnd) virtualizer.scrollToEnd();
-    else if (top) virtualizer.scrollToIndex(top.index, { align: "start" });
-  }, [virtualizer, ...on]);
-};
-
 export const Rows = ({
   list,
   className,
